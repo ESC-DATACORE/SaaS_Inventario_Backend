@@ -235,6 +235,14 @@ const WorkOrder = sequelize.define('WorkOrder', {
     type: DataTypes.DATE,
     allowNull: true
   },
+  // OT espejo de un sistema externo (hoy solo 'impulsa': el taller registra la
+  // OT en Impulsa por exigencia de Auteco y Pitbox la factura). Las líneas
+  // las manda el sistema externo: no se editan a mano en Pitbox. Ver
+  // services/impulsa/otImport.service.js y migración 2026121201.
+  external_source: { type: DataTypes.STRING(20), allowNull: true },
+  external_id: { type: DataTypes.STRING(60), allowNull: true },
+  external_status: { type: DataTypes.STRING(40), allowNull: true },
+  external_synced_at: { type: DataTypes.DATE, allowNull: true },
   // Checklist de control de calidad al cierre — se muestra en el PDF final
   // de la OT (sección "Proceso Calidad y Servicio al Cliente").
   quality_checklist: {

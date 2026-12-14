@@ -91,6 +91,7 @@ const WO_SAFE_ATTRS = [
   'discount_type','discount_value','discount_amount','total_amount','paid_amount','payment_status','sale_id','notes','internal_notes',
   'created_by','created_at','updated_at','share_token','bay_id','status_changed_at',
   'driver_customer_id',
+  'external_source','external_id','external_status','external_synced_at',
 ];
 
 // Include para cargar el técnico responsable de cada ítem
@@ -938,6 +939,9 @@ const update = async (req, res) => {
     if (settingDiscount && req.user.role === 'technician') {
       return res.status(403).json({ success: false, message: 'No tienes permiso para aplicar descuentos' });
     }
+    if (settingDiscount && order.external_source) {
+      return res.status(409).json({ success: false, code: 'EXTERNAL_LINES_LOCKED', message: externalLinesLockedMessage(order) });
+    }
     if (discount_type !== undefined && !['fixed', 'percentage'].includes(discount_type)) {
       return res.status(400).json({ success: false, message: "discount_type debe ser 'fixed' o 'percentage'" });
     }
@@ -1425,6 +1429,14 @@ const toBool = (v, def = false) => {
   return def;
 };
 
+// Las líneas de una OT espejo (external_source, ej. Impulsa) las manda el
+// sistema externo en cada cambio: editarlas acá se perdería en el siguiente
+// archivo y descuadraría contra lo que el taller ve allá.
+function externalLinesLockedMessage(order) {
+  const origin = order.external_source === 'impulsa' ? 'Impulsa' : order.external_source;
+  return `Esta OT viene de ${origin} (#${order.external_id}): sus líneas se modifican en ${origin} y llegan solas a Pitbox.`;
+}
+
 // Crea un ítem de catálogo (repuesto / servicio / mano_obra) en la OT: valida
 // tipo y stock, calcula importes, resuelve la categoría de comisión y
 // descuenta inventario si corresponde. Compartido por addItem (un ítem) y
@@ -1432,6 +1444,9 @@ const toBool = (v, def = false) => {
 async function createCatalogItem({
   order, tenant_id, user_id, product_id, item_type, qty, unit_price, tax_percentage,
   technician_id, requiresApproval, comboFields = {}, transaction,
+  // true/false fuerza si unit_price trae el IVA incluido (integraciones como
+  // Impulsa, cuyos valores siempre vienen con IVA); null = lo que diga el producto.
+  priceIncludesTaxOverride = null,
 }) {
   let stockWarnings = [];
 
@@ -1451,10 +1466,16 @@ async function createCatalogItem({
   }
 
   // Calcular importes — respetar price_includes_tax y has_tax
-  const price           = parseFloat(unit_price) || parseFloat(product.base_price) || 0;
+  // Integraciones (priceIncludesTaxOverride != null): el precio que llega es
+  // el que se cobra, aunque sea 0 -- no se cae al precio base del producto.
+  const price           = priceIncludesTaxOverride !== null
+    ? (parseFloat(unit_price) || 0)
+    : (parseFloat(unit_price) || parseFloat(product.base_price) || 0);
   const taxPct          = parseFloat(tax_percentage ?? product.tax_percentage ?? 19);
   const hasTax          = toBool(product.has_tax, true) && taxPct > 0;
-  const priceIncludesTax = toBool(product.price_includes_tax, false);
+  const priceIncludesTax = priceIncludesTaxOverride === null
+    ? toBool(product.price_includes_tax, false)
+    : !!priceIncludesTaxOverride;
 
   let subtotal, tax_amount;
   if (!hasTax) {
@@ -1552,6 +1573,10 @@ const addItem = async (req, res) => {
     if (['listo', 'entregado', 'cancelado'].includes(order.status)) {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'No se pueden agregar ítems a una OT bloqueada' });
+    }
+    if (order.external_source) {
+      await transaction.rollback();
+      return res.status(409).json({ success: false, code: 'EXTERNAL_LINES_LOCKED', message: externalLinesLockedMessage(order) });
     }
 
     const { product_id, product_name, item_type, quantity, unit_price, tax_percentage, technician_id: itemTechnicianId, requires_approval } = req.body;
@@ -1674,6 +1699,10 @@ const removeItem = async (req, res) => {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'No se pueden eliminar ítems de una OT bloqueada' });
     }
+    if (order.external_source) {
+      await transaction.rollback();
+      return res.status(409).json({ success: false, code: 'EXTERNAL_LINES_LOCKED', message: externalLinesLockedMessage(order) });
+    }
 
     const item = await WorkOrderItem.findOne({ where: { id: req.params.itemId, work_order_id: order.id }, transaction });
     if (!item) { await transaction.rollback(); return res.status(404).json({ success: false, message: 'Ítem no encontrado' }); }
@@ -1729,6 +1758,10 @@ const addCombo = async (req, res) => {
     if (['listo', 'entregado', 'cancelado'].includes(order.status)) {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'No se pueden agregar ítems a una OT bloqueada' });
+    }
+    if (order.external_source) {
+      await transaction.rollback();
+      return res.status(409).json({ success: false, code: 'EXTERNAL_LINES_LOCKED', message: externalLinesLockedMessage(order) });
     }
 
     const { combo_id, quantity, show_breakdown, requires_approval, technician_id, items } = req.body;
@@ -1853,6 +1886,10 @@ const removeCombo = async (req, res) => {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'No se pueden eliminar ítems de una OT bloqueada' });
     }
+    if (order.external_source) {
+      await transaction.rollback();
+      return res.status(409).json({ success: false, code: 'EXTERNAL_LINES_LOCKED', message: externalLinesLockedMessage(order) });
+    }
 
     const items = await WorkOrderItem.findAll({
       where: { work_order_id: order.id, combo_group_id: req.params.groupId },
@@ -1890,6 +1927,10 @@ const updateItem = async (req, res) => {
     if (['listo', 'entregado', 'cancelado'].includes(order.status)) {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'No se pueden editar ítems de una OT bloqueada' });
+    }
+    if (order.external_source) {
+      await transaction.rollback();
+      return res.status(409).json({ success: false, code: 'EXTERNAL_LINES_LOCKED', message: externalLinesLockedMessage(order) });
     }
 
     const item = await WorkOrderItem.findOne({ where: { id: req.params.itemId, work_order_id: order.id }, transaction });
@@ -2111,6 +2152,10 @@ const generateItemsFromMarks = async (req, res) => {
     if (['listo', 'entregado', 'cancelado'].includes(order.status)) {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'No se pueden generar ítems en una OT bloqueada' });
+    }
+    if (order.external_source) {
+      await transaction.rollback();
+      return res.status(409).json({ success: false, code: 'EXTERNAL_LINES_LOCKED', message: externalLinesLockedMessage(order) });
     }
 
     const { mark_ids } = req.body; // opcional: subset de marcas a convertir
@@ -2606,6 +2651,10 @@ const applyApprovedItems = async (req, res) => {
     if (!order) {
       await transaction.rollback();
       return res.status(404).json({ success: false, message: 'Orden no encontrada' });
+    }
+    if (order.external_source) {
+      await transaction.rollback();
+      return res.status(409).json({ success: false, code: 'EXTERNAL_LINES_LOCKED', message: externalLinesLockedMessage(order) });
     }
 
     const quoteRequest = await WorkOrderQuoteRequest.findOne({
@@ -4204,4 +4253,7 @@ const sendWhatsApp = async (req, res) => {
     res.status(error.status || 500).json({ success: false, message: error.message || 'Error al generar enlace de WhatsApp' });
   }
 }
-module.exports = { list, getById, create, update, setDriver, changeStatus, revertStatus, addItem, updateItem, removeItem, addCombo, updateCombo, removeCombo, generateSale, generateSaleCore, uploadPhotos, deletePhoto, productivity, generatePDF, updateChecklist, getReport, generateShareToken, getPublicOrder, sendWhatsApp, registerPayment, getPaymentHistory, sendQuoteRequest, resendQuoteRequest, applyApprovedItems, respondQuoteRequest, getPendingQuoteNotifications, markQuoteNotificationSeen, markAllQuoteNotificationsSeen, getWorkshopQuotes, listWorkshopQuoteRows, listDiagnosisMarks, addDiagnosisMark, updateDiagnosisMark, removeDiagnosisMark, generateItemsFromMarks, convertQuoteToWorkOrder, quickCreate };
+module.exports = {
+  // Usados por la integración con Impulsa (services/impulsa/otImport.service.js)
+  createWorkOrderCore, createCatalogItem, destroyItemRestoringStock, recalcOrderTotals, workOrderItemTypeForProduct, WorkOrderItemError,
+  list, getById, create, update, setDriver, changeStatus, revertStatus, addItem, updateItem, removeItem, addCombo, updateCombo, removeCombo, generateSale, generateSaleCore, uploadPhotos, deletePhoto, productivity, generatePDF, updateChecklist, getReport, generateShareToken, getPublicOrder, sendWhatsApp, registerPayment, getPaymentHistory, sendQuoteRequest, resendQuoteRequest, applyApprovedItems, respondQuoteRequest, getPendingQuoteNotifications, markQuoteNotificationSeen, markAllQuoteNotificationsSeen, getWorkshopQuotes, listWorkshopQuoteRows, listDiagnosisMarks, addDiagnosisMark, updateDiagnosisMark, removeDiagnosisMark, generateItemsFromMarks, convertQuoteToWorkOrder, quickCreate };

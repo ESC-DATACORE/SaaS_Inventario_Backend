@@ -241,6 +241,11 @@ const Product = sequelize.define('Product', {
       const { applyHourlyPrice } = require('../../services/workshop/laborTimes.service');
       await applyHourlyPrice(product, options?.transaction);
     },
+    // Integración con Impulsa (Auteco): encola el envío de la referencia o de
+    // sus existencias al confirmarse la transacción. No hace nada si la
+    // empresa no sincroniza; nunca tumba el guardado.
+    afterCreate: (product, options) => require('../../services/impulsa/outbox.service').onProductSaved(product, options, { created: true }),
+    afterUpdate: (product, options) => require('../../services/impulsa/outbox.service').onProductSaved(product, options),
   },
 });
 

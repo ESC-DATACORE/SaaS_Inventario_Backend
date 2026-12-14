@@ -203,6 +203,57 @@ const JOBS = [
     },
   },
   {
+    name: 'impulsa-ot-ftp-poll',
+    // Cada 2 minutos: lee los archivos de OT que deja Impulsa (Auteco) en el
+    // FTP de cada empresa y arma la OT espejo. Sin empresas con el FTP activo
+    // solo vuelve a mirar la BD cada 15 min (shouldRun). Ver
+    // services/impulsa/ftpPoll.service.js.
+    schedule: '*/2 * * * *',
+    enabled: () => process.env.IMPULSA_FTP_POLL !== 'false',
+    shouldRun: () => require('../services/impulsa/ftpPoll.service').hasWork(),
+    leaseTtlMs: 10 * 60 * 1000,
+    run: async () => {
+      const { pollAllTenants } = require('../services/impulsa/ftpPoll.service');
+      return pollAllTenants();
+    },
+  },
+  {
+    name: 'impulsa-http-backlog',
+    // Respaldo de los Negocios/Actas que llegan por el webhook (se procesan al
+    // llegar; esto toma los que quedaron pendientes por un reinicio).
+    schedule: '*/5 * * * *',
+    enabled: () => process.env.IMPULSA_FTP_POLL !== 'false',
+    leaseTtlMs: 10 * 60 * 1000,
+    run: async () => require('../services/impulsa/inbound.service').processHttpBacklog(),
+  },
+  {
+    name: 'impulsa-outbox-dispatch',
+    // Cada minuto: envía a Impulsa las referencias y existencias encoladas
+    // (services/impulsa/outbox.service.js). Sin la credencial de la API en la
+    // plataforma (IMPULSA_INV_API_URL/TOKEN) o sin empresas sincronizando, ni
+    // toca la BD.
+    schedule: '* * * * *',
+    enabled: () => process.env.IMPULSA_OUTBOX_DISPATCH !== 'false',
+    shouldRun: () => require('../services/impulsa/impulsaApiClient').apiSettings().configured
+      && require('../services/impulsa/outbox.service').hasSyncTenantsCached(),
+    leaseTtlMs: 10 * 60 * 1000,
+    run: async () => {
+      const { dispatchAll } = require('../services/impulsa/outbox.service');
+      return dispatchAll();
+    },
+  },
+  {
+    name: 'impulsa-stock-reconcile',
+    // Diario, 2:40am: reencola las existencias de todo el inventario de las
+    // empresas que sincronizan (corrige lo que no pasó por el hook).
+    schedule: '40 2 * * *',
+    shouldRun: () => require('../services/impulsa/impulsaApiClient').apiSettings().configured,
+    run: async () => {
+      const { reconcileStockAll } = require('../services/impulsa/outbox.service');
+      return reconcileStockAll();
+    },
+  },
+  {
     name: 'recurring-invoices',
     // Diario, 6:10am hora Colombia: emite las facturas de los contratos
     // recurrentes que vencen hoy (o que quedaron atrasadas / fallaron ayer).

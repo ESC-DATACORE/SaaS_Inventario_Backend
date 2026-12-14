@@ -26,6 +26,11 @@ const MODULES_CATALOG = [
   // el patrón WorkOrder para alistamiento/entrega/revisión/garantía (que a su
   // vez ya trae 'sales' e 'inventory' por dependencia transitiva).
   { key: 'ensambladora', label: 'Ensambladora', dependsOn: ['workshop'], reserved: false },
+  // Integración con Impulsa CRM (Auteco): el concesionario registra la OT en
+  // Impulsa (exigencia de Auteco) y Pitbox la recibe por FTP, arma la OT espejo
+  // y la factura. La configuración la hace el superadmin
+  // (/superadmin/impulsa-config); el módulo habilita la bandeja de revisión.
+  { key: 'impulsa', label: 'Integración Impulsa (Auteco)', dependsOn: ['workshop'], reserved: false },
   // Nómina Electrónica -- genera comprobantes de nómina (devengos/deducciones,
   // Fase 1: Employee/PayrollConcept/PayrollPeriod/PayrollDocument/Ajuste).
   // Depende de 'accounting' porque cada comprobante genera un asiento

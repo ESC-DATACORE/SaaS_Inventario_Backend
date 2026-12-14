@@ -284,6 +284,8 @@ app.use('/api/superadmin/platform-users', authMiddleware, superadminPlatformUser
 app.use('/api/webhooks/ncf', ncfWebhookRoutes);
 app.use('/api/webhooks/meta', metaWebhookRoutes);
 app.use('/api/webhooks/ensambladora/sync', ensambladoraSyncRoutes);
+// Impulsa (Auteco): Negocios y Actas por "Enviar a mi CRM" (token Bearer por empresa).
+app.use('/api/webhooks/impulsa', require('./routes/impulsaWebhook.routes'));
 
 // ── Anuncios (sin tenant) ──
 app.use('/api/announcements', authMiddleware, announcementsRoutes);
@@ -310,6 +312,8 @@ app.use('/api/workshop/maintenance-types',     authMiddleware, tenantMiddleware,
 app.use('/api/workshop/labor-times',           authMiddleware, tenantMiddleware, requireModule('workshop'), require('./routes/workshop/laborTimes.routes'));
 app.use('/api/workshop/diagram-templates',     authMiddleware, tenantMiddleware, diagramTemplatesRoutes);
 app.use('/api/workshop/inspections',           authMiddleware, tenantMiddleware, branchMiddleware, requireModule('workshop'), inspectionsRoutes);
+// Integración con Impulsa (Auteco): bandeja de OT recibidas y homologación de referencias.
+app.use('/api/impulsa',                        authMiddleware, tenantMiddleware, branchMiddleware, requireModule('impulsa'), require('./routes/impulsa/impulsa.routes'));
 
 // ── Inventario ──
 app.use('/api/products',                       authMiddleware, tenantMiddleware, productsRoutes);

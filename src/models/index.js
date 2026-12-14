@@ -181,6 +181,12 @@ const EnsambladoraCotizacion = require('./ensambladora/EnsambladoraCotizacion');
 // ✅ NUEVO - Módulo Ensambladora (auditoría de acciones sobre garantía/alistamiento/etc)
 const EnsambladoraAuditLog = require('./ensambladora/EnsambladoraAuditLog');
 
+// Integración con Impulsa CRM (Auteco) — ver Plan_Integracion_Impulsa.md
+const ImpulsaTenantConfig = require('./impulsa/ImpulsaTenantConfig');
+const ImpulsaInboundDocument = require('./impulsa/ImpulsaInboundDocument');
+const ImpulsaReferenceMap = require('./impulsa/ImpulsaReferenceMap');
+const ImpulsaOutbox = require('./impulsa/ImpulsaOutbox');
+
 // Módulo Proyectos (Fase 1: proyectos, presupuesto, BOM, estado de resultados)
 const Project = require('./projects/Project');
 const ProjectBudgetLine = require('./projects/ProjectBudgetLine');
@@ -426,6 +432,13 @@ Tenant.hasOne(EnsambladoraSyncCredential, { foreignKey: 'tenant_id', as: 'ensamb
 EnsambladoraSyncCredential.belongsTo(Tenant, { foreignKey: 'tenant_id', as: 'tenant' });
 Tenant.hasMany(EnsambladoraEventoSync, { foreignKey: 'tenant_id', as: 'ensambladora_eventos_sync' });
 EnsambladoraEventoSync.belongsTo(Tenant, { foreignKey: 'tenant_id', as: 'tenant' });
+
+// Integración con Impulsa CRM (Auteco)
+Tenant.hasOne(ImpulsaTenantConfig, { foreignKey: 'tenant_id', as: 'impulsa_config' });
+ImpulsaTenantConfig.belongsTo(Tenant, { foreignKey: 'tenant_id', as: 'tenant' });
+ImpulsaInboundDocument.belongsTo(WorkOrder, { foreignKey: 'work_order_id', as: 'work_order', constraints: false });
+ImpulsaInboundDocument.belongsTo(Sale, { foreignKey: 'sale_id', as: 'sale', constraints: false });
+ImpulsaReferenceMap.belongsTo(Product, { foreignKey: 'product_id', as: 'product', constraints: false });
 
 // ── Contabilidad ──────────────────────────────────────────────────
 Tenant.hasMany(ChartOfAccount, { foreignKey: 'tenant_id', as: 'chart_of_accounts' });
@@ -1245,6 +1258,10 @@ require('../services/accounting/projectAccounting.service').registerProjectMater
 registerTenantSchemaHooks(sequelize);
 
 module.exports = {
+  ImpulsaTenantConfig,
+  ImpulsaInboundDocument,
+  ImpulsaReferenceMap,
+  ImpulsaOutbox,
   // Consultorio oftálmico (attachments.controller.js los busca por nombre)
   OcExamOrder: Ophthalmic.OcExamOrder,
   OoIncident: Optical.OoIncident,

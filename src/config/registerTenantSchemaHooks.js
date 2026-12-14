@@ -84,6 +84,9 @@ const PUBLIC_SCHEMA_MODELS = new Set([
   // el search_path del tenant. Ver ensambladora/EnsambladoraSyncCredential.js.
   'EnsambladoraSyncCredential',
   'EnsambladoraEventoSync',
+  // Integración con Impulsa (Auteco) -- el job que lee el FTP de cada empresa
+  // y el webhook de Negocios/Actas la consultan antes de fijar el schema.
+  'ImpulsaTenantConfig',
 ]);
 
 function registerTenantSchemaHooks(sequelize) {

@@ -361,6 +361,9 @@ const Sale = sequelize.define('Sale', {
   // ─────────────────────────────────────────────────────────────────────
   // Proyecto al que pertenece (módulo Proyectos, migración 2026110502).
   // NULL = documento general, igual que antes del módulo.
+  // Venta nacida de un sistema externo (Impulsa: 'impulsa_negocio' + ID del negocio).
+  external_source: { type: DataTypes.STRING(20), allowNull: true },
+  external_id: { type: DataTypes.STRING(60), allowNull: true },
   project_id: {
     type: DataTypes.UUID,
     allowNull: true,

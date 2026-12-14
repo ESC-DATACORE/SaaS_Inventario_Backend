@@ -145,11 +145,15 @@ async function movementStats(accountId) {
 
 /**
  * Valida (dryRun) o importa. Devuelve { summary, rows, transfers, destinations }.
- * rows[].action: create | update | unchanged | error
+ * rows[].action: create | update | unchanged | skipped | error
+ *   skipped: código repetido en el archivo; se toma la primera fila y no bloquea.
  * transfers: cuentas existentes cuyos movimientos/mapeos pasan a otra cuenta.
  * moveTo: { códigoOrigen: códigoDestino } elegido en la pantalla (gana a la columna).
+ * skipErrors: importa lo que está bien y deja por fuera las filas y traslados
+ *   con error (la cuenta de un traslado omitido conserva sus movimientos y
+ *   sus subcuentas nuevas quedan también por fuera).
  */
-async function importChart({ tenantId, buffer, dryRun = true, updateExisting = false, moveTo = {}, userId = null }) {
+async function importChart({ tenantId, buffer, dryRun = true, updateExisting = false, moveTo = {}, userId = null, skipErrors = false }) {
   const { ChartOfAccount, AccountMapping } = require('../../models');
   const { executeMigration, previewMigration, repointMappings } = require('./accountMigration.service');
   const raw = await readRows(buffer);
@@ -158,6 +162,9 @@ async function importChart({ tenantId, buffer, dryRun = true, updateExisting = f
 
   const existing = await ChartOfAccount.findAll({ where: { tenant_id: tenantId } });
   const byCode = new Map(existing.map((a) => [a.code, a]));
+  // Resultados de la lectura del archivo (se conservan entre corridas) y de
+  // cada corrida del plan.
+  const fileResults = [];
   const results = [];
   const seen = new Map();
   const parsed = [];
@@ -165,11 +172,20 @@ async function importChart({ tenantId, buffer, dryRun = true, updateExisting = f
 
   for (const { rowNumber, data } of raw) {
     const r = { row: rowNumber, code: cleanCode(data.code), name: String(data.name || '').trim().slice(0, 255), action: null, message: null };
-    const fail = (m) => { r.action = 'error'; r.message = m; results.push(r); };
+    const fail = (m) => { r.action = 'error'; r.message = m; fileResults.push(r); };
     if (!/^\d{1,12}$/.test(r.code)) { fail('Código inválido: solo dígitos (máximo 12)'); continue; }
     if (!r.name) { fail('Falta el nombre'); continue; }
-    if (seen.has(r.code)) { fail(`Código repetido en el archivo (ya está en la fila ${seen.get(r.code)})`); continue; }
-    seen.set(r.code, rowNumber);
+    if (seen.has(r.code)) {
+      const first = seen.get(r.code);
+      r.action = 'skipped';
+      r.review = norm(first.name) !== norm(r.name);
+      r.message = norm(first.name) === norm(r.name)
+        ? `Repetida (igual a la fila ${first.row}): se omite`
+        : `Código repetido: se usa la fila ${first.row} («${first.name}») y esta se omite. Si es otra cuenta, cámbiale el código`;
+      fileResults.push(r);
+      continue;
+    }
+    seen.set(r.code, { row: rowNumber, name: r.name });
     const cls = Number(r.code[0]);
     if (cls === 8 || cls === 9 || cls === 0) { fail('Cuentas de orden (clases 8 y 9) no se importan'); continue; }
     let type = TYPE_BY_CLASS[cls];
@@ -219,6 +235,9 @@ async function importChart({ tenantId, buffer, dryRun = true, updateExisting = f
     });
   }
 
+  // Con movimientos o en la configuración contable: no puede volverse agrupadora sin traslado.
+  const inUse = async (account) => (mappingsByAccount.get(account.id) || []).length > 0 || (await movementStats(account.id)).n > 0;
+
   const run = async (transaction, write) => {
     const planned = new Map(); // código → { type, level, accepts, active, name, id? }
     for (const a of existing) planned.set(a.code, { id: a.id, type: a.account_type, level: a.level, accepts: a.accepts_entries, active: a.is_active, name: a.name, existing: a });
@@ -240,7 +259,7 @@ async function importChart({ tenantId, buffer, dryRun = true, updateExisting = f
           if (p.niif_rubro && current.niif_rubro !== p.niif_rubro) changes.niif_rubro = p.niif_rubro;
           if (p.active !== null && current.is_active !== p.active) changes.is_active = p.active;
           if (p.accepts !== null && current.accepts_entries !== p.accepts) {
-            if (!p.accepts && !transfers.has(p.code) && (await movementStats(current.id)).n) { fail('Tiene movimientos: no puede pasar a "no acepta movimientos" (indica a qué cuenta moverlos en "Mover movimientos a")'); continue; }
+            if (!p.accepts && !transfers.has(p.code) && await inUse(current)) { fail('Tiene movimientos o está en la configuración contable: no puede pasar a "no acepta movimientos" sin un destino válido ("Mover movimientos a")'); continue; }
             changes.accepts_entries = p.accepts;
           }
         }
@@ -258,7 +277,7 @@ async function importChart({ tenantId, buffer, dryRun = true, updateExisting = f
 
       if (parent && parent.type !== p.type) { fail(`La cuenta padre ${parentCode} es de tipo ${parent.type}`); continue; }
       if (parent && parent.accepts) {
-        if (parent.existing && !transfers.has(parentCode) && (await movementStats(parent.existing.id)).n) { fail(`La cuenta padre ${parentCode} tiene movimientos: indica en su fila a qué cuenta moverlos ("Mover movimientos a")`); continue; }
+        if (parent.existing && !transfers.has(parentCode) && await inUse(parent.existing)) { fail(`La cuenta padre ${parentCode} tiene movimientos o está en la configuración contable y no tiene un destino válido para trasladarlos`); continue; }
         parent.accepts = false;
         if (write && parent.id) await ChartOfAccount.update({ accepts_entries: false }, { where: { id: parent.id, tenant_id: tenantId }, transaction });
       }
@@ -319,28 +338,44 @@ async function importChart({ tenantId, buffer, dryRun = true, updateExisting = f
 
   // Primero se valida todo sin escribir; si no hay errores (y no es solo
   // validación) se vuelve a correr escribiendo dentro de una transacción.
+  const resetRun = () => { results.length = 0; for (const p of parsed) { p.action = null; p.message = null; } };
   let planned = await run(null, false);
+  // Traslados omitidos (skipErrors): se informan pero no se ejecutan.
+  const skippedTransfers = [];
   const transferErrors = () => [...transfers.values()].filter((t) => t.error).length;
-  const outTransfers = () => [...transfers.values()].map((t) => ({
+  const outTransfers = () => [...transfers.values(), ...skippedTransfers].map((t) => ({
     from_code: t.from.code, from_name: t.from.name, movements: t.stats.n, mappings: t.mappings,
-    to_code: t.to, to_name: t.to_name, auto: t.auto, mode: t.mode, error: t.error, warning: t.warning,
-  })).sort((a, b) => a.from_code.localeCompare(b.from_code));
-  if (!dryRun) {
-    const errorsFirst = results.filter((x) => x.action === 'error').length + transferErrors();
-    if (errorsFirst) {
-      // Con errores no se importa nada: se corrige el archivo y se vuelve a subir.
-      throw Object.assign(httpError(400, `El archivo tiene ${errorsFirst} error(es): corrígelos y vuelve a importar`), { results: results.sort((a, b) => a.row - b.row), transfers: outTransfers() });
+    to_code: t.to, to_name: t.to_name, auto: t.auto, mode: t.mode, error: t.error, warning: t.warning, skipped: !!t.skipped,
+  })).sort((x, y) => x.from_code.localeCompare(y.from_code));
+  const allRows = () => [...fileResults, ...results].sort((x, y) => x.row - y.row);
+  const rowErrors = () => allRows().filter((x) => x.action === 'error').length;
+  // review: para corregir y volver a subir (errores y repetidas con otro nombre).
+  const outRows = () => allRows().map(({ row, code, name, action, message, review }) => ({ row, code, name, action, message, review: action === 'error' || !!review }));
+
+  if (skipErrors) {
+    // Se quitan los traslados con error y se vuelve a planear: sin traslado,
+    // las subcuentas nuevas de esa cuenta caen como error y también se omiten.
+    // También al validar, para que la vista previa muestre lo que se omitirá.
+    for (let i = 0; i < 10 && transferErrors(); i += 1) {
+      for (const [code, t] of transfers) if (t.error) { t.skipped = true; skippedTransfers.push(t); transfers.delete(code); }
+      resetRun();
+      planned = await run(null, false);
     }
-    results.length = 0;
-    for (const p of parsed) { p.action = null; p.message = null; }
+  }
+  if (!dryRun) {
+    if (!skipErrors && rowErrors() + transferErrors()) {
+      // Con errores no se importa nada salvo que se pida omitirlos.
+      throw Object.assign(httpError(400, `El archivo tiene ${rowErrors() + transferErrors()} error(es): corrígelos o marca "Omitir las filas con error"`), { results: outRows(), transfers: outTransfers() });
+    }
+    resetRun();
     planned = await sequelize.transaction(async (t) => run(t, true));
   }
 
-  const out = results.sort((a, b) => a.row - b.row).map(({ row, code, name, action, message }) => ({ row, code, name, action, message }));
-  const count = (a) => out.filter((x) => x.action === a).length;
-  const destinations = [...planned.entries()].filter(([, v]) => v.accepts && v.active).map(([code, v]) => ({ code, name: v.name })).sort((a, b) => a.code.localeCompare(b.code));
+  const out = outRows();
+  const count = (k) => out.filter((x) => x.action === k).length;
+  const destinations = [...planned.entries()].filter(([, v]) => v.accepts && v.active).map(([code, v]) => ({ code, name: v.name })).sort((x, y) => x.code.localeCompare(y.code));
   return {
-    summary: { total: out.length, create: count('create'), update: count('update'), unchanged: count('unchanged'), error: count('error'), transfers: transfers.size, transfer_errors: transferErrors() },
+    summary: { total: out.length, create: count('create'), update: count('update'), unchanged: count('unchanged'), skipped: count('skipped'), error: count('error'), transfers: transfers.size, transfer_errors: transferErrors(), transfers_skipped: skippedTransfers.length },
     rows: out,
     transfers: outTransfers(),
     destinations: dryRun ? destinations : undefined,
