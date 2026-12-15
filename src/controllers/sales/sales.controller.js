@@ -394,6 +394,14 @@ const getById = async (req, res) => {
       const { getEligibility } = require('../../services/sales/remisionInvoicing.service');
       saleData.invoicing = await getEligibility(sale, tenantId);
     }
+    // ¿Se pueden corregir los ítems de esta venta ya confirmada? (null = sí)
+    if (sale.status === 'completed' && ['remision', 'factura'].includes(sale.document_type)) {
+      const { confirmedSaleEditBlocker } = require('../../services/sales/confirmedSaleEdit.service');
+      const canEdit = await require('../../services/tenantPermissions.service').can(tenantId, req.user.role, 'sales.edit_confirmed');
+      saleData.edit_blocker = canEdit
+        ? await confirmedSaleEditBlocker(sale, tenantId)
+        : 'No tienes permiso para corregir ventas ya confirmadas';
+    }
 
     res.json({ success: true, data: saleData });
   } catch (error) {
@@ -878,15 +886,29 @@ const update = async (req, res) => {
       await transaction.rollback();
       return res.status(404).json({ success: false, message: 'Venta no encontrada' });
     }
-    if (sale.status !== 'draft') {
-      await transaction.rollback();
-      return res.status(400).json({ success: false, message: 'Solo se pueden editar ventas en borrador' });
+    // Venta ya confirmada: se puede corregir mientras la DIAN no la tenga
+    // como válida y su período esté abierto (ver confirmedSaleEdit.service).
+    const confirmedEdit = sale.status !== 'draft';
+    const saleEdit = require('../../services/sales/confirmedSaleEdit.service');
+    if (confirmedEdit) {
+      const blocker = await saleEdit.confirmedSaleEditBlocker(sale, tenantId, transaction);
+      if (blocker) {
+        await transaction.rollback();
+        return res.status(400).json({ success: false, message: blocker });
+      }
+      if (!(await require('../../services/tenantPermissions.service').can(tenantId, req.user.role, 'sales.edit_confirmed'))) {
+        await transaction.rollback();
+        return res.status(403).json({ success: false, message: 'No tienes permiso para corregir ventas ya confirmadas' });
+      }
     }
     const contractLock = await contractLockReason(tenantId, sale);
     if (contractLock) {
       await transaction.rollback();
       return res.status(409).json({ success: false, message: contractLock });
     }
+    const before = confirmedEdit
+      ? { total_amount: sale.total_amount, items: (await SaleItem.findAll({ where: { sale_id: id }, transaction })).map((i) => ({ product_name: i.product_name, quantity: i.quantity, unit_price: i.unit_price, total: i.total })) }
+      : null;
 
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const { items, customer_data, ...rest } = req.body;
@@ -897,6 +919,16 @@ const update = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Para cambiar la configuración AIU envíe también los ítems de la venta' });
     }
     const updateData = { ...rest };
+    if (confirmedEdit) {
+      // Ya confirmada: la fecha, el tipo, la bodega, el cliente y los pagos
+      // quedan como se confirmaron (cambiarlos mueve otro período, otra
+      // numeración u otra cartera). Se corrigen ítems, descuentos y notas.
+      for (const key of ['sale_date', 'document_type', 'warehouse_id', 'branch_id', 'customer_id', 'customer_data', 'status',
+        'payment_method', 'paid_amount', 'payment_status', 'payment_history', 'payment_form', 'credit_days', 'due_date',
+        'dian_status', 'cufe', 'dian_invoice_number', 'returned_amount', 'project_id']) {
+        delete updateData[key];
+      }
+    }
     // Numeración y ciclo de la cotización los maneja el servidor; una
     // cotización no pasa a borrador de venta (ni al revés) editándola: se
     // convierte al confirmarla, ya aprobada.
@@ -995,6 +1027,8 @@ const update = async (req, res) => {
     let stockWarnings = [];
 
     if (items && Array.isArray(items) && items.length > 0) {
+      // Confirmada: primero vuelve al inventario lo que salió con los ítems viejos.
+      if (confirmedEdit) await saleEdit.returnSaleStock(sale, tenantId, req.user_id || req.user?.id, transaction);
       await SaleItem.destroy({ where: { sale_id: id }, transaction });
 
       // Ítems nuevos = la respuesta del cliente ya no aplica: si la
@@ -1178,8 +1212,42 @@ const update = async (req, res) => {
       Object.assign(updateData, retentionFields(ret), { tax_breakdown: breakdownWithRetentions(taxItems, ret) });
     }
 
+    let dispatchedProducts = [];
+    if (confirmedEdit) {
+      const newTotal = updateData.total_amount !== undefined ? parseFloat(updateData.total_amount) : parseFloat(sale.total_amount);
+      const paid = parseFloat(sale.paid_amount || 0);
+      if (newTotal < paid - 0.01) {
+        await transaction.rollback();
+        return res.status(400).json({
+          success: false,
+          message: `El nuevo total ($${Math.round(newTotal).toLocaleString('es-CO')}) es menor que lo ya cobrado ($${Math.round(paid).toLocaleString('es-CO')}). Anula el cobro sobrante o registra una devolución.`,
+        });
+      }
+      Object.assign(updateData, saleEdit.paymentFieldsAfterEdit(sale, newTotal));
+    }
+
     await sale.update(updateData, { transaction });
+    if (confirmedEdit && items && Array.isArray(items) && items.length > 0) {
+      dispatchedProducts = await saleEdit.dispatchSaleStock(sale, tenantId, req.user_id || req.user?.id, transaction) || [];
+    }
     await transaction.commit();
+
+    if (confirmedEdit) {
+      const userId = req.user_id || req.user?.id;
+      setImmediate(() => saleEdit.repostSaleAccounting(id, tenantId, userId, `Venta ${sale.sale_number} editada`));
+      if (dispatchedProducts.length) markProductsForAlertCheck(res, dispatchedProducts, tenantId);
+      const after = await Sale.findByPk(id, { include: [{ model: SaleItem, as: 'items' }] });
+      await audit({
+        tenant_id: tenantId, user_id: userId, action: 'EDIT_CONFIRMED_SALE',
+        entity: 'sale', entity_id: id,
+        changes: {
+          sale_number: sale.sale_number,
+          before,
+          after: { total_amount: after.total_amount, items: after.items.map((i) => ({ product_name: i.product_name, quantity: i.quantity, unit_price: i.unit_price, total: i.total })) },
+        },
+        req,
+      });
+    }
 
     const updatedSale = await Sale.findByPk(id, {
       include: [{ model: SaleItem, as: 'items' }, { model: Customer, as: 'customer' }]
@@ -1187,13 +1255,16 @@ const update = async (req, res) => {
 
     res.json({
       success: true,
-      message: 'Venta actualizada exitosamente',
+      message: confirmedEdit ? 'Venta corregida: inventario y contabilidad actualizados' : 'Venta actualizada exitosamente',
       data: updatedSale,
       ...(stockWarnings.length > 0 ? { warnings: stockWarnings } : {}),
     });
 
   } catch (error) {
     if (!transaction.finished) await transaction.rollback();
+    if (error.status === 400 || /^Stock insuficiente/.test(error.message || '')) {
+      return res.status(400).json({ success: false, message: error.message, ...(error.extra || {}) });
+    }
     logger.error('Error actualizando venta:', error);
     res.status(500).json({ success: false, message: 'Error actualizando venta' });
   }

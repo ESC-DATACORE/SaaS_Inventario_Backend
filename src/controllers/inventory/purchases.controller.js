@@ -232,9 +232,19 @@ const getPurchaseById = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Compra no encontrada' });
     }
 
+    const data = purchase.toJSON();
+    // ¿Se pueden corregir los ítems de esta compra ya confirmada? (null = sí)
+    if (['confirmed', 'partially_received', 'received'].includes(purchase.status)) {
+      const { confirmedPurchaseEditBlocker } = require('../../services/inventory/confirmedPurchaseEdit.service');
+      const canEdit = await require('../../services/tenantPermissions.service').can(req.user.tenant_id, req.user.role, 'purchases.edit_confirmed');
+      data.edit_blocker = canEdit
+        ? await confirmedPurchaseEditBlocker(purchase, req.user.tenant_id)
+        : 'No tienes permiso para corregir compras ya confirmadas';
+    }
+
     res.json({
       success: true,
-      data: purchase
+      data
     });
   } catch (error) {
     console.error('Error en getPurchaseById:', error);
@@ -561,8 +571,20 @@ function cashDraftPaymentRefresh(purchase, newNet) {
   };
 }
 
+// Campos que una compra confirmada/recibida conserva al corregirla: se
+// toman de la compra guardada, no del formulario.
+function lockedPurchaseBody(body, purchase) {
+  const LOCKED = ['supplier_id', 'purchase_date', 'warehouse_id', 'purchase_kind', 'invoice_number', 'invoice_date',
+    'freight_supplier_id', 'project_id', 'requires_support_document', 'payment_method'];
+  const out = Object.fromEntries(Object.entries(body || {}).filter(([k]) => !LOCKED.includes(k)));
+  if (purchase.freight_expense_id || out.shipping_cost === undefined) out.shipping_cost = purchase.shipping_cost;
+  if (out.discount_amount === undefined) out.discount_amount = purchase.discount_amount;
+  return out;
+}
+
 /**
- * Actualizar una compra (solo si está en estado draft)
+ * Actualizar una compra: en borrador, todo; confirmada o recibida, ítems,
+ * descuento y notas (ver confirmedPurchaseEdit.service).
  */
 const updatePurchase = async (req, res) => {
   const t = await sequelize.transaction();
@@ -581,13 +603,29 @@ const updatePurchase = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Compra no encontrada' });
     }
 
-    if (purchase.status !== 'draft') {
-      await t.rollback();
-      return res.status(400).json({ 
-        success: false, 
-        message: 'Solo se pueden editar compras en estado borrador' 
-      });
+    // Compra confirmada o recibida: se corrige con reverso y nuevo registro
+    // de inventario y asiento (services/inventory/confirmedPurchaseEdit.service).
+    const confirmedEdit = purchase.status !== 'draft';
+    const purchaseEdit = require('../../services/inventory/confirmedPurchaseEdit.service');
+    if (confirmedEdit) {
+      const blocker = await purchaseEdit.confirmedPurchaseEditBlocker(purchase, tenant_id, t);
+      if (blocker) {
+        await t.rollback();
+        return res.status(400).json({ success: false, message: blocker });
+      }
+      if (!(await require('../../services/tenantPermissions.service').can(tenant_id, req.user.role, 'purchases.edit_confirmed'))) {
+        await t.rollback();
+        return res.status(403).json({ success: false, message: 'No tienes permiso para corregir compras ya confirmadas' });
+      }
     }
+    // Proveedor, fecha, bodega, tipo, factura, flete y proyecto de una compra
+    // confirmada quedan como se confirmaron (cambian la cartera, el período,
+    // la bodega del kárdex o el gasto de flete ya causado). Se corrigen
+    // ítems, descuento y notas.
+    const body = confirmedEdit ? lockedPurchaseBody(req.body, purchase) : req.body;
+    const before = confirmedEdit
+      ? { total_amount: purchase.total_amount, items: (purchase.items || []).map((i) => ({ product_name: i.product_name, quantity: i.quantity, unit_cost: i.unit_cost, total: i.total })) }
+      : null;
 
     const {
       supplier_id,
@@ -610,7 +648,15 @@ const updatePurchase = async (req, res) => {
       purchase_kind,
       freight_supplier_id,
       invoice_date,
-    } = req.body;
+    } = body;
+
+    // Plazo de pago: si el formulario lo manda vacío, nulo o no numérico,
+    // parseInt da NaN y Postgres rechaza el UPDATE (columna INTEGER).
+    // En ese caso se conserva el plazo guardado.
+    const parsedPaymentTerms = parseInt(payment_terms, 10);
+    const effectivePaymentTerms = Number.isFinite(parsedPaymentTerms)
+      ? parsedPaymentTerms
+      : purchase.payment_terms;
 
     const marginError = await lineMarginsError(tenant_id, items || []);
     if (marginError) {
@@ -660,6 +706,7 @@ const updatePurchase = async (req, res) => {
       projectFields.approved_at = null;
     }
 
+    let confirmedRestock = null;
     // Si se proporcionan items, recalcular totales
     if (items && items.length > 0) {
       // Eliminar items anteriores
@@ -728,9 +775,10 @@ const updatePurchase = async (req, res) => {
         itemsForRetentions.push(newItemData);
       }
 
+      const effectiveShipping = shipping_cost !== undefined ? shipping_cost : purchase.shipping_cost;
       const total_amount = subtotal + tax_amount + inc_total -
         parseFloat(discount_amount || 0) +
-        (freightSupplier ? 0 : parseFloat(shipping_cost || 0));
+        (freightSupplier ? 0 : parseFloat(effectiveShipping || 0));
 
       // Retenciones (Fase C) — recalcular con el proveedor efectivo (puede
       // venir cambiado en el mismo request) y su retention_config vigente.
@@ -769,11 +817,11 @@ const updatePurchase = async (req, res) => {
         purchase_date:            purchase_date            ?? purchase.purchase_date,
         expected_delivery_date:   expected_delivery_date   !== undefined ? expected_delivery_date : purchase.expected_delivery_date,
         due_date:                 due_date                 !== undefined ? due_date : purchase.due_date,
-        payment_terms:            payment_terms            !== undefined ? parseInt(payment_terms) : purchase.payment_terms,
+        payment_terms:            effectivePaymentTerms,
         subtotal,
         tax_amount,
         discount_amount:          parseFloat(discount_amount || 0),
-        shipping_cost:            parseFloat(shipping_cost  || 0),
+        shipping_cost:            parseFloat(effectiveShipping || 0),
         total_amount,
         payment_method:           payment_method           !== undefined ? (payment_method  || null) : purchase.payment_method,
         invoice_number:           invoice_number           !== undefined ? (invoice_number  || null) : purchase.invoice_number,
@@ -788,8 +836,20 @@ const updatePurchase = async (req, res) => {
         tax_breakdown,
         ...kindFields,
         // Borrador de contado: el pago marcado al crear sigue al nuevo neto.
-        ...cashDraftPaymentRefresh(purchase, round2(total_amount - retentions.total)),
+        ...(confirmedEdit ? {} : cashDraftPaymentRefresh(purchase, round2(total_amount - retentions.total))),
       }, { transaction: t });
+
+      if (confirmedEdit) {
+        const net = round2(total_amount - retentions.total);
+        const paid = Number(purchase.paid_amount || 0);
+        if (net < paid - 0.01) {
+          throw Object.assign(new Error(`El nuevo neto a pagar ($${Math.round(net).toLocaleString('es-CO')}) es menor que lo ya pagado al proveedor ($${Math.round(paid).toLocaleString('es-CO')}). Anula el pago sobrante primero.`), { statusCode: 400 });
+        }
+        await purchase.update({ payment_status: purchasePaymentStatus(purchase, paid) }, { transaction: t });
+        if (purchase.status === 'received') {
+          confirmedRestock = await purchaseEdit.restockReceivedPurchase(purchase, tenant_id, req.user.id, t);
+        }
+      }
     } else {
       // Solo actualizar campos de la compra. Si cambia el proveedor sin
       // reenviar items, igual recalculamos retenciones sobre los items
@@ -826,9 +886,9 @@ const updatePurchase = async (req, res) => {
         purchase_date:          purchase_date          ?? purchase.purchase_date,
         expected_delivery_date: expected_delivery_date !== undefined ? expected_delivery_date : purchase.expected_delivery_date,
         due_date:               due_date               !== undefined ? due_date : purchase.due_date,
-        payment_terms:          payment_terms          !== undefined ? parseInt(payment_terms) : purchase.payment_terms,
-        discount_amount:        discount_amount        !== undefined ? parseFloat(discount_amount) : purchase.discount_amount,
-        shipping_cost:          shipping_cost          !== undefined ? parseFloat(shipping_cost)   : purchase.shipping_cost,
+        payment_terms:          effectivePaymentTerms,
+        discount_amount:        discount_amount        !== undefined ? (parseFloat(discount_amount) || 0) : purchase.discount_amount,
+        shipping_cost:          shipping_cost          !== undefined ? (parseFloat(shipping_cost)   || 0) : purchase.shipping_cost,
         payment_method:         payment_method         !== undefined ? (payment_method  || null) : purchase.payment_method,
         invoice_number:         invoice_number         !== undefined ? (invoice_number  || null) : purchase.invoice_number,
         reference:              reference              !== undefined ? (reference       || null) : purchase.reference,
@@ -848,6 +908,25 @@ const updatePurchase = async (req, res) => {
     }
 
     await t.commit();
+
+    if (confirmedEdit) {
+      if (confirmedRestock) {
+        setImmediate(() => purchaseEdit.repostPurchaseAccounting(id, tenant_id, req.user.id, `Compra ${purchase.purchase_number} corregida`));
+        markProductsForAlertCheck(res, confirmedRestock.productIds, tenant_id);
+      }
+      markPurchaseForAlertCheck(res, purchase.id, tenant_id);
+      const afterItems = await PurchaseItem.findAll({ where: { purchase_id: id }, order: [['line_number', 'ASC']] });
+      const fresh = await Purchase.findByPk(id, { attributes: ['total_amount'] });
+      await require('../../utils/audit')({
+        tenant_id, user_id: req.user.id, action: 'EDIT_CONFIRMED_PURCHASE',
+        entity: 'purchase', entity_id: id,
+        changes: {
+          purchase_number: purchase.purchase_number, status: purchase.status, before,
+          after: { total_amount: fresh?.total_amount, items: afterItems.map((i) => ({ product_name: i.product_name, quantity: i.quantity, unit_cost: i.unit_cost, total: i.total })) },
+        },
+        req,
+      });
+    }
 
     // Obtener compra actualizada
     const updatedPurchase = await Purchase.findByPk(id, {
@@ -871,7 +950,9 @@ const updatePurchase = async (req, res) => {
 
     res.json({
       success: true,
-      message: 'Compra actualizada exitosamente',
+      message: confirmedEdit
+        ? (confirmedRestock ? 'Compra corregida: inventario, costos y contabilidad actualizados' : 'Compra corregida')
+        : 'Compra actualizada exitosamente',
       data: updatedPurchase
     });
   } catch (error) {

@@ -65,6 +65,9 @@ const PERMISSIONS = [
   { key: 'inventory.cost_correction', group: 'Inventario', label: 'Corregir el costo de productos (con kárdex y asiento)', roles: ['admin'] },
   // ── Compras ──
   { key: 'purchases.write', group: 'Compras', label: 'Crear, confirmar y recibir compras', roles: ALL },
+  { key: 'purchases.edit_confirmed', group: 'Compras', label: 'Corregir los ítems de compras ya confirmadas o recibidas', hint: 'Reversa y vuelve a registrar el inventario y el asiento contable.', roles: MGMT },
+  // ── Ventas ──
+  { key: 'sales.edit_confirmed', group: 'Ventas', label: 'Corregir los ítems de ventas ya confirmadas', hint: 'Remisiones y facturas rechazadas por la DIAN. Reversa y vuelve a registrar el inventario y el asiento contable.', roles: MGMT },
   // ── Tesorería ──
   { key: 'expenses.write', group: 'Tesorería', label: 'Ver y registrar gastos', roles: [...MGMT, 'accountant'] },
   { key: 'expenses.delete', group: 'Tesorería', label: 'Eliminar gastos', roles: MGMT },
@@ -81,6 +84,8 @@ const PERMISSIONS = [
   { key: 'projects.maintenance.visit', group: 'Proyectos', label: 'Registrar visitas de mantenimiento', hint: 'Diligenciar el checklist, las observaciones y la firma del cliente al cerrar una visita.', roles: [...MGMT, 'technician'] },
   { key: 'solar.quote', group: 'Proyectos', label: 'Cotizador solar: estudios, cotizaciones y proyecto desde el estudio', roles: [...MGMT, 'seller'] },
   { key: 'solar.configure', group: 'Proyectos', label: 'Configurar precios y parámetros del cotizador solar', roles: MGMT },
+  // ── Taller: ítems de la OT ──
+  { key: 'workshop.items.edit_approved', group: 'Taller', label: 'Corregir ítems de una OT abierta que el cliente ya aprobó', hint: 'Cantidad y precio de ítems aprobados en una cotización; el inventario se ajusta por la diferencia.', roles: MGMT },
   // ── Taller: peritajes ──
   { key: 'workshop.inspections.write', group: 'Taller', label: 'Hacer peritajes (crear, diligenciar, fotos y finalizar)', roles: [...MGMT, 'technician'] },
   { key: 'workshop.inspections.cancel', group: 'Taller', label: 'Anular peritajes finalizados', roles: MGMT },

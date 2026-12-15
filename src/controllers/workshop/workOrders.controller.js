@@ -1936,15 +1936,20 @@ const updateItem = async (req, res) => {
     const item = await WorkOrderItem.findOne({ where: { id: req.params.itemId, work_order_id: order.id }, transaction });
     if (!item) { await transaction.rollback(); return res.status(404).json({ success: false, message: 'Ítem no encontrado' }); }
 
-    if ((item.approval_status || 'aprobado') !== 'pendiente') {
+    const approval = item.approval_status || 'aprobado';
+    if (approval === 'rechazado') {
       await transaction.rollback();
-      return res.status(400).json({
-        success: false,
-        message: item.approval_status === 'aprobado'
-          ? 'Este ítem ya fue aprobado por el cliente, no se puede editar'
-          : 'Este ítem ya fue rechazado por el cliente, no se puede editar',
-      });
+      return res.status(400).json({ success: false, message: 'Este ítem fue rechazado por el cliente, no se puede editar' });
     }
+    // Aprobado por el cliente en una cotización: cambiarle precio o cantidad
+    // ya no es lo que el cliente aprobó -- requiere permiso propio. Lo que el
+    // taller agregó directo (sin cotización) se corrige como un pendiente.
+    const customerApproved = approval === 'aprobado' && Boolean(item.quote_request_id);
+    if (customerApproved && !(await require('../../services/tenantPermissions.service').can(tenant_id, req.user.role, 'workshop.items.edit_approved'))) {
+      await transaction.rollback();
+      return res.status(403).json({ success: false, message: 'Este ítem ya lo aprobó el cliente: no tienes permiso para corregirlo' });
+    }
+    const before = { quantity: item.quantity, unit_price: item.unit_price, tax_percentage: item.tax_percentage, total: item.total };
 
     const { product_name, quantity, unit_price, tax_percentage } = req.body;
 
@@ -1967,9 +1972,47 @@ const updateItem = async (req, res) => {
 
     const taxPct = tax_percentage !== undefined ? parseFloat(tax_percentage) : parseFloat(item.tax_percentage) || 0;
     updates.tax_percentage = taxPct;
-    updates.subtotal   = qty * price;
-    updates.tax_amount = taxPct > 0 ? Math.round(updates.subtotal * (taxPct / 100)) : 0;
+    // Mismo cálculo que al agregar (createCatalogItem): si el producto tiene
+    // el precio con IVA incluido, el IVA se extrae del precio, no se suma.
+    const product = item.product_id ? await Product.findOne({ where: { id: item.product_id, tenant_id }, transaction }) : null;
+    const priceIncludesTax = Boolean(product) && toBool(product.price_includes_tax, false);
+    if (taxPct > 0 && priceIncludesTax) {
+      const gross = qty * price;
+      updates.subtotal   = Math.round(gross / (1 + taxPct / 100));
+      updates.tax_amount = gross - updates.subtotal;
+    } else {
+      updates.subtotal   = qty * price;
+      updates.tax_amount = taxPct > 0 ? Math.round(updates.subtotal * (taxPct / 100)) : 0;
+    }
     updates.total       = updates.subtotal + updates.tax_amount;
+
+    // Repuesto que ya salió del inventario: se mueve solo la diferencia, en
+    // el mismo movimiento del ítem (igual que al quitarlo, que lo devuelve).
+    const oldQty = parseFloat(item.quantity) || 0;
+    const delta = Math.round((qty - oldQty) * 10000) / 10000;
+    if (delta !== 0 && item.item_type === 'repuesto' && item.inventory_movement_id && product && product.track_inventory) {
+      await product.reload({ lock: transaction.LOCK.UPDATE, transaction });
+      const stock = parseFloat(product.current_stock) || 0;
+      if (delta > 0 && !product.allow_negative_stock && stock < delta) {
+        await transaction.rollback();
+        return res.status(400).json({ success: false, message: `Stock insuficiente de "${product.name}" para subir la cantidad. Disponible: ${stock}` });
+      }
+      const newStock = stock - delta;
+      await product.update({
+        current_stock: newStock,
+        available_stock: newStock - parseFloat(product.reserved_stock || 0),
+      }, { transaction });
+      const movement = await InventoryMovement.findByPk(item.inventory_movement_id, { transaction });
+      if (movement) {
+        const unitCost = parseFloat(movement.unit_cost) || 0;
+        await movement.update({
+          quantity: qty,
+          total_cost: qty * unitCost,
+          new_stock: parseFloat(movement.new_stock) - delta,
+          notes: `${movement.notes || ''} (cantidad corregida de ${oldQty} a ${qty})`.trim().slice(0, 500),
+        }, { transaction });
+      }
+    }
 
     await item.update(updates, { transaction });
 
@@ -1981,9 +2024,21 @@ const updateItem = async (req, res) => {
 
     await transaction.commit();
 
+    if (approval === 'aprobado') {
+      await audit({
+        tenant_id, user_id: req.user.id, action: 'EDIT_APPROVED_WORK_ORDER_ITEM',
+        entity: 'work_order', entity_id: order.id,
+        changes: {
+          order_number: order.order_number, item: item.product_name, customer_approved: customerApproved,
+          before, after: { quantity: updates.quantity, unit_price: updates.unit_price, tax_percentage: updates.tax_percentage, total: updates.total },
+        },
+        req,
+      });
+    }
+
     res.json({ success: true, message: 'Ítem actualizado', data: item });
   } catch (error) {
-    await transaction.rollback();
+    if (!transaction.finished) await transaction.rollback();
     logger.error('Error editando ítem de OT:', error);
     res.status(500).json({ success: false, message: 'Error al editar ítem' });
   }

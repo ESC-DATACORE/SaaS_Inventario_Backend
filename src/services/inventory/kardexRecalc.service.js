@@ -38,7 +38,8 @@ const { weightedAverageCost } = require('../../utils/costResolver');
 const SETTING_IN = new Set(['purchase_receipt', 'adjustment_in', 'initial_stock', 'physical_count', 'supplier_return_reversal', 'product_initial_stock', 'product_bulk_import']);
 const AVERAGE_IN = new Set(['customer_return', 'sale_reversal']);
 const NEUTRAL = new Set(['transfer_send', 'transfer_receive', 'transfer_cancel', 'transfer_in', 'transfer_out']);
-const SPECIFIC_OUT = new Set(['supplier_return']);
+// purchase_edit_reversal: lo que sale al corregir una compra recibida, al costo con que entró.
+const SPECIFIC_OUT = new Set(['supplier_return', 'purchase_edit_reversal']);
 // Cuenta de resultado contra la que se ajusta la diferencia de cada tipo.
 const EXPENSE_KEY = {
   // project_material_cost: traslados de obra ya contabilizados (ver abajo).
