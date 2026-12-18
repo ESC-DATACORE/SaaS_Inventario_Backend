@@ -498,7 +498,8 @@ const generateIntakeForm = async (res, order, tenant) => {
       const ix   = MARGIN + col * (colW + 20);
       const iy   = y + row * 22;
       const val  = checklist[item.key];
-      const mc   = val === true ? C.green : val === false ? C.red : C.lightGray;
+      const isReg = val === 'regular';
+      const mc   = val === true ? C.green : isReg ? '#f59e0b' : val === false ? C.red : C.lightGray;
 
       // Dibujar indicador visual sin caracteres Unicode
       doc.roundedRect(ix, iy, 16, 16, 3).fill(mc);
@@ -506,6 +507,8 @@ const generateIntakeForm = async (res, order, tenant) => {
         // Palomita: dos líneas
         doc.moveTo(ix + 3, iy + 8).lineTo(ix + 7, iy + 12).lineTo(ix + 13, iy + 4)
           .strokeColor(C.white).lineWidth(2).stroke();
+      } else if (isReg) {
+        doc.font('Helvetica-Bold').fontSize(9).fillColor(C.white).text('R', ix, iy + 4, { width: 16, align: 'center' });
       } else if (val === false) {
         // X: dos líneas cruzadas
         doc.moveTo(ix + 4, iy + 4).lineTo(ix + 12, iy + 12)
@@ -518,7 +521,7 @@ const generateIntakeForm = async (res, order, tenant) => {
           .strokeColor(C.white).lineWidth(2).stroke();
       }
 
-      doc.font('Helvetica').fontSize(8).fillColor(C.dark).text(item.label, ix + 20, iy + 3, { width: colW - 25 });
+      doc.font('Helvetica').fontSize(8).fillColor(C.dark).text(isReg ? `${item.label} (regular)` : item.label, ix + 20, iy + 3, { width: colW - 25 });
     });
     y += Math.ceil(checkItems.length / 2) * 22 + 10;
 

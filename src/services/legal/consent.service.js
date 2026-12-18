@@ -287,7 +287,7 @@ async function buildIntakeSnapshot(order, settings) {
   const checklist = await loadChecklistIn(order.id);
   const items = settings.vehicle_intake.checklist_items.map(({ key, label }) => {
     const v = checklist[key];
-    return { key, label, value: v === true ? 'ok' : v === false ? 'bad' : v === null ? 'na' : 'unset' };
+    return { key, label, value: v === true ? 'ok' : v === 'regular' ? 'regular' : v === false ? 'bad' : v === null ? 'na' : 'unset' };
   });
   const v = order.vehicle || {};
   const snapshot = {

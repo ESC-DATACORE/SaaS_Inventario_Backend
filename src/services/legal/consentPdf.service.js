@@ -164,7 +164,7 @@ function drawIntakeSummary(doc, snapshot, y) {
     [snapshot.meter_unit === 'h' ? 'Horas ingreso' : 'Km ingreso', formatMeter(snapshot.mileage_in, snapshot.meter_unit) || '—'],
     ['Combustible', snapshot.fuel_label || '—'],
     ['Elementos', (snapshot.items || []).filter((i) => i.value !== 'unset')
-      .map((i) => `${i.label}: ${i.value === 'ok' ? 'OK' : i.value === 'bad' ? 'Con novedad' : 'N/A'}`).join(' · ') || '—'],
+      .map((i) => `${i.label}: ${i.value === 'ok' ? 'OK' : i.value === 'regular' ? 'Regular' : i.value === 'bad' ? 'Con novedad' : 'N/A'}`).join(' · ') || '—'],
     ['Observaciones', snapshot.observations || '—'],
     ['Objetos dejados', snapshot.belongings || '—'],
     ['Problema reportado', snapshot.problem_description || '—'],
