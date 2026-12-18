@@ -9,6 +9,7 @@
 // una firma genérica (tenant, title, subtitle, docNumber).
 const https = require('https');
 const http = require('http');
+const { fmtCoDate } = require('../../utils/colombiaTime');
 
 const C = {
   primary: '#1e40af',
@@ -28,7 +29,7 @@ const COP = (n) => `$${Number(n || 0).toLocaleString('es-CO')}`;
 function fmtFecha(d) {
   if (!d) return '—';
   try {
-    return new Date(d).toLocaleDateString('es-CO', { day: '2-digit', month: 'long', year: 'numeric' });
+    return fmtCoDate(d, { day: '2-digit', month: 'long', year: 'numeric' });
   } catch {
     return String(d);
   }

@@ -17,6 +17,7 @@
 // ni el OpeningBalance ni el movimiento de inventario a medias.
 
 const { createDraftEntry, postEntry, getMappedAccountId, reverseEntry } = require('./journalEntry.service');
+const { coToday } = require('../../utils/colombiaTime');
 
 /**
  * Saldo inicial de cartera por cobrar (lo que un cliente ya debía antes de
@@ -308,7 +309,7 @@ async function closeBridgeAccount(tenantId, params, userId, transaction) {
   const entry = await createDraftEntry(
     tenantId,
     {
-      entryDate: entry_date || new Date().toISOString().slice(0, 10),
+      entryDate: entry_date || coToday(),
       sourceType: 'opening_balance',
       description: description || 'Cierre de la cuenta puente de saldos iniciales',
       lines,

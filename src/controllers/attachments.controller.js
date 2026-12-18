@@ -12,6 +12,7 @@ const { Attachment, User } = require('../models');
 const audit = require('../utils/audit');
 const { can } = require('../services/tenantPermissions.service');
 const { storeAttachment, readAttachment, removeAttachment } = require('../services/attachments/attachmentStorage');
+const { coToday } = require('../utils/colombiaTime');
 
 // Roles con acceso a los documentos de proveedores (mismos que escriben proveedores
 // en routes/inventory/suppliers.routes.js): el RUT puede traer datos personales.
@@ -69,7 +70,7 @@ const parseValidUntil = (value) => {
   }
   return text;
 };
-const todayISO = () => new Date().toISOString().slice(0, 10);
+const todayISO = () => coToday();
 
 const serialize = (a) => ({
   id: a.id, entity_type: a.entity_type, entity_id: a.entity_id, kind: a.kind, description: a.description,

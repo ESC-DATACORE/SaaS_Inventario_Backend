@@ -17,6 +17,7 @@
 'use strict';
 
 const { Op } = require('sequelize');
+const { coToday } = require('../../utils/colombiaTime');
 
 const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const round4 = (n) => Math.round((Number(n) + Number.EPSILON) * 10000) / 10000;
@@ -26,7 +27,7 @@ const round4 = (n) => Math.round((Number(n) + Number.EPSILON) * 10000) / 10000;
 const EDITABLE_INVOICE_DIAN_STATUSES = ['rejected'];
 
 function dateOnly(value) {
-  if (!value) return new Date().toISOString().slice(0, 10);
+  if (!value) return coToday();
   if (value instanceof Date) return value.toISOString().slice(0, 10);
   return String(value).slice(0, 10);
 }
@@ -117,7 +118,7 @@ async function returnSaleStock(sale, tenantId, userId, transaction) {
       tenant_id: tenantId, movement_type: 'entrada', movement_reason: 'sale_reversal',
       reference_type: 'sale', reference_id: sale.id, product_id: line.product_id,
       warehouse_id: line.warehouse_id, quantity: line.quantity, unit_cost: line.unit_cost,
-      user_id: userId, movement_date: new Date().toISOString().slice(0, 10),
+      user_id: userId, movement_date: coToday(),
       notes: `Edición de la venta ${sale.sale_number}: se devuelve lo despachado antes del cambio`,
     }, transaction);
   }
@@ -184,7 +185,7 @@ async function dispatchSaleStock(sale, tenantId, userId, transaction) {
       tenant_id: tenantId, movement_type: 'salida', movement_reason: 'sale',
       reference_type: 'sale', reference_id: sale.id, product_id: item.product_id,
       warehouse_id: sale.warehouse_id, quantity: item.quantity, unit_cost: cost, user_id: userId,
-      movement_date: new Date().toISOString().slice(0, 10),
+      movement_date: coToday(),
       notes: `Venta ${sale.sale_number} (editada) - ${item.product_name}`,
     }, transaction);
   }

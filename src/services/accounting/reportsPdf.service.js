@@ -2,6 +2,7 @@
 const PDFDocument = require('pdfkit');
 const https = require('https');
 const http = require('http');
+const { fmtCoDateTime } = require('../../utils/colombiaTime');
 
 /* ── PALETA (misma que el resto de los PDF del sistema) ──────────── */
 const red = '#8b0000';
@@ -89,7 +90,7 @@ async function startReportDoc(res, { title, subtitle, filenamePrefix, tenant, ge
   doc.font('Helvetica').fontSize(8.5).fillColor(gray)
     .text(subtitle, MARGIN, y + 18, { width: INNER_W, align: 'right' });
   doc.font('Helvetica').fontSize(7.5).fillColor(gray)
-    .text(`Generado: ${new Date().toLocaleString('es-CO')}${generatedByName ? ' · ' + generatedByName : ''}`,
+    .text(`Generado: ${fmtCoDateTime(new Date())}${generatedByName ? ' · ' + generatedByName : ''}`,
       MARGIN, y + 30, { width: INNER_W, align: 'right' });
 
   y += 55;

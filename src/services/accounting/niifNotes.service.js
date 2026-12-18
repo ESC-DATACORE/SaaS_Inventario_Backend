@@ -16,6 +16,7 @@ const { QueryTypes } = require('sequelize');
 const { getCurrentSchema } = require('../../config/tenantContext');
 const { RUBRO_BY_CODE, niifGroupOf } = require('../../data/niifRubros');
 const statements = require('./niifStatements.service');
+const { coToday } = require('../../utils/colombiaTime');
 
 const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -169,7 +170,7 @@ function accountsTable(accounts, labels) {
  *   resultado (por defecto 1-ene del año del corte).
  */
 async function buildNotes(tenantId, opts = {}) {
-  const asOf = opts.as_of && DATE_RE.test(opts.as_of) ? opts.as_of : new Date().toISOString().slice(0, 10);
+  const asOf = opts.as_of && DATE_RE.test(opts.as_of) ? opts.as_of : coToday();
   const year = Number(asOf.slice(0, 4));
   const from = opts.from && DATE_RE.test(opts.from) ? opts.from : `${year}-01-01`;
   const compareAsOf = opts.compare_as_of && DATE_RE.test(opts.compare_as_of) ? opts.compare_as_of : `${year - 1}-12-31`;

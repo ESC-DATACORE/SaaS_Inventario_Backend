@@ -4,6 +4,7 @@
 // anticipo, retención de garantía, neto a pagar y firmas.
 const PDFDocument = require('pdfkit');
 const { downloadImage } = require('../pdfService');
+const { fmtCoDate } = require('../../utils/colombiaTime');
 
 const HEX = /^#?([0-9a-f]{6})$/i;
 const accentOf = (tenant) => {
@@ -12,7 +13,7 @@ const accentOf = (tenant) => {
 };
 const cop = (n) => `$ ${Math.round(Number(n) || 0).toLocaleString('es-CO')}`;
 const qty = (n) => Number(n || 0).toLocaleString('es-CO', { maximumFractionDigits: 2 });
-const fmtDay = (v) => (v ? new Date(`${v}T12:00:00`).toLocaleDateString('es-CO', { day: 'numeric', month: 'long', year: 'numeric' }) : '—');
+const fmtDay = (v) => (v ? fmtCoDate(`${v}T12:00:00`, { day: 'numeric', month: 'long', year: 'numeric' }) : '—');
 const customerName = (c) => (c ? c.business_name || [c.first_name, c.last_name].filter(Boolean).join(' ') : '—');
 
 async function generateCutActaPdf({ cut, project, customer, contract, tenant }) {

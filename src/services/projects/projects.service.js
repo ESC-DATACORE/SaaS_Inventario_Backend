@@ -17,6 +17,7 @@ const {
 const { getWarehouseBalance } = require('./projectStock.service');
 const { initialProjectAiu, parseAiu, aiuColumns, aiuOf } = require('./projectAiu');
 const { tenantAiuConfig } = require('../sales/aiu.service');
+const { coToday } = require('../../utils/colombiaTime');
 
 async function tenantTaxConfig(tenantId, transaction) {
   const { Tenant } = require('../../models');
@@ -232,7 +233,7 @@ async function changeStatus(req, project, nextStatus) {
 
   return sequelize.transaction(async (t) => {
     const updates = { status: nextStatus };
-    const today = new Date().toISOString().slice(0, 10);
+    const today = coToday();
     if (nextStatus === 'in_progress' && !project.start_date) updates.start_date = today;
     if (nextStatus === 'completed') updates.end_date_actual = project.end_date_actual || today;
     if (nextStatus === 'in_progress' && project.status === 'completed') updates.end_date_actual = null;

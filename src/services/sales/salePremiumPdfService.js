@@ -27,6 +27,7 @@ const { saleBalance } = require('../../utils/saleAmounts');
 const { taxLinesFromItems } = require('../taxService');
 const { formatMeter, defaultMeterUnit } = require('../../constants/vehicleTypes');
 const { regimeLabel } = require('../../utils/fiscalResponsibilities');
+const { coDateStr } = require('../../utils/colombiaTime');
 
 const C = {
   ink: '#111827',
@@ -122,8 +123,8 @@ function buildDianQrContent(sale, tenant) {
   const base = isProd ? 'https://catalogo-vpfe.dian.gov.co/document/searchqr' : 'https://catalogo-vpfe-hab.dian.gov.co/document/searchqr';
   return [
     `NumFac: ${sale.dian_invoice_number || sale.sale_number}`,
-    `FecFac: ${d.toISOString().slice(0, 10)}`,
-    `HorFac: ${d.toISOString().slice(11, 19)}-05:00`,
+    `FecFac: ${coDateStr(d)}`,
+    `HorFac: ${new Date(d.getTime() - 5 * 3600 * 1000).toISOString().slice(11, 19)}-05:00`,
     `NitFac: ${tenant.dian_config?.nit || tenant.tax_id || ''}`,
     `DocAdq: ${sale.customer_tax_id || ''}`,
     `ValFac: ${n(sale.subtotal).toFixed(2)}`,

@@ -1,5 +1,6 @@
 // backend/src/services/excelService.js
 const ExcelJS = require('exceljs');
+const { fmtCoDateTime } = require('../utils/colombiaTime');
 
 const SOURCE_LABELS = {
   sale: 'Venta',
@@ -72,7 +73,7 @@ const generateCashFlowExcel = async (cashFlow, tenant, filters = {}, generatedBy
 
   sheet.mergeCells('A3:G3');
   sheet.getCell('A3').value =
-    `Generado: ${new Date().toLocaleString('es-CO')}${generatedByName ? ' · ' + generatedByName : ''}`;
+    `Generado: ${fmtCoDateTime(new Date())}${generatedByName ? ' · ' + generatedByName : ''}`;
   sheet.getCell('A3').font = { size: 9, italic: true, color: { argb: 'FF6B7280' } };
 
   /* ── RESUMEN ──────────────────────────────────────────────── */

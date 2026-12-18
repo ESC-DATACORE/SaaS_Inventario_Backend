@@ -29,6 +29,7 @@ const { daysOverdueOf, pendingReceivableWhere, draftSaleWhere, effectiveDueDateS
 const { searchMatch, plateVariant } = require('../../utils/searchText');
 const { createCustomerAdvanceRecord, afterAdvanceCommitted, splitExcess } = require('../../services/finance/customerAdvance.service');
 const { contractLockReason } = require('../../services/projects/projectCuts.service');
+const { coToday, coDay } = require('../../utils/colombiaTime');
 
 // Descuento GLOBAL de la venta/cotización (independiente de discount_amount,
 // que es la suma de los descuentos por línea) -- 'fixed' es un monto fijo
@@ -1523,7 +1524,7 @@ const confirm = async (req, res) => {
               reference_type: 'sale', reference_id: sale.id, product_id: item.product_id,
               warehouse_id: sale.warehouse_id || null, quantity: item.quantity,
               unit_cost: effectiveCost, user_id: userId,
-              movement_date: sale.sale_date ? new Date(sale.sale_date).toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
+              movement_date: sale.sale_date ? coDay(sale.sale_date) : coToday(),
               notes: `Venta ${sale.sale_number} - ${item.product_name}`
             }, transaction);
           }

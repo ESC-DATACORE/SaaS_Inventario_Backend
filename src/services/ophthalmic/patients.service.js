@@ -13,6 +13,7 @@ const { OcPatient, OcAppointment, associateCore } = require('../../models/ophtha
 const rips = require('../../data/ophthalmic/ripsCatalogs');
 const rda = require('../../data/ophthalmic/rdaCatalogs');
 const { DIVIPOLA_CITIES_BY_CODE, DIVIPOLA_DEPARTMENTS_BY_CODE } = require('../../data/divipola-colombia');
+const { coToday } = require('../../utils/colombiaTime');
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -27,7 +28,7 @@ const SEX_CODES = rips.codes(rips.SEXES);
 const ZONE_CODES = rips.codes(rips.ZONES);
 
 /** Edad cumplida en años a la fecha `on` ('YYYY-MM-DD'). */
-function ageOn(birthDate, on = new Date().toISOString().slice(0, 10)) {
+function ageOn(birthDate, on = coToday()) {
   const [by, bm, bd] = String(birthDate).split('-').map(Number);
   const [y, m, d] = String(on).split('-').map(Number);
   return y - by - ((m < bm || (m === bm && d < bd)) ? 1 : 0);
@@ -61,7 +62,7 @@ function parse(body, { partial = false } = {}) {
   if (has('birth_date')) {
     const b = text(body.birth_date, 10);
     if (!b || !/^\d{4}-\d{2}-\d{2}$/.test(b) || Number.isNaN(Date.parse(b))) throw httpError(400, 'Fecha de nacimiento inválida');
-    if (b > new Date().toISOString().slice(0, 10)) throw httpError(400, 'La fecha de nacimiento no puede ser futura');
+    if (b > coToday()) throw httpError(400, 'La fecha de nacimiento no puede ser futura');
     if (b < '1900-01-01') throw httpError(400, 'Fecha de nacimiento inválida');
     v.birth_date = b;
   }

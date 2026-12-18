@@ -11,6 +11,7 @@ const { assertReadiness: assertCustomerDianReadiness } = require('./customerDian
 const { collapseComboLinesForDian } = require('../../utils/comboLines');
 const { dianPaymentMeans } = require('../sales/paymentTerms.service');
 const { withSimulation, isSimulation, simulationConfig, ensureSimulationResolutions } = require('./dianSimulation');
+const { coToday } = require('../../utils/colombiaTime');
 
 /* ──────────────────────────────────────────────────────────
  * Extrae configuración DIAN del tenant y valida campos
@@ -152,7 +153,7 @@ async function getNextConsecutive(tenantId, branchId, isTest = false, transactio
     throw new Error(`Se agotó el rango de numeración DIAN (hasta ${toNumber}).`);
   }
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = coToday();
   if (today > resolution.valid_to) {
     throw new Error(`La resolución DIAN venció el ${resolution.valid_to}.`);
   }

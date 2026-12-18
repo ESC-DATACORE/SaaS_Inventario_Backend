@@ -9,6 +9,7 @@ const notesSvc = require('../../services/accounting/niifNotes.service');
 const xls = require('../../services/accounting/niifExcel.service');
 const { generateNiifPdf } = require('../../services/accounting/niifPdf.service');
 const logger = require('../../config/logger');
+const { coToday } = require('../../utils/colombiaTime');
 
 function generatedByName(req) {
   return [req.user?.first_name, req.user?.last_name].filter(Boolean).join(' ') || req.user?.email || '';
@@ -105,7 +106,7 @@ exports.export = async (req, res) => {
 // patrimonio, flujos de efectivo y notas.
 exports.packagePdf = async (req, res) => {
   try {
-    const asOf = req.query.as_of || new Date().toISOString().slice(0, 10);
+    const asOf = req.query.as_of || coToday();
     const from = req.query.from || `${asOf.slice(0, 4)}-01-01`;
     const branch_id = req.query.branch_id || undefined;
     const { fetchCashFlowIndirect } = require('./cashFlowIndirect.controller');

@@ -19,6 +19,7 @@ const { sequelize } = require('../../config/database');
 const { QueryTypes } = require('sequelize');
 const { getCurrentSchema } = require('../../config/tenantContext');
 const { NIIF_RUBROS, RUBRO_BY_CODE, resolveRubros } = require('../../data/niifRubros');
+const { coToday } = require('../../utils/colombiaTime');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -115,7 +116,7 @@ const ESF_SECTIONS = [
 ];
 
 async function financialPosition(tenantId, { as_of, compare_as_of, branch_id } = {}) {
-  const asOf = checkDate(as_of || new Date().toISOString().slice(0, 10), 'as_of');
+  const asOf = checkDate(as_of || coToday(), 'as_of');
   const compareAsOf = compare_as_of ? checkDate(compare_as_of, 'compare_as_of') : `${Number(asOf.slice(0, 4)) - 1}-12-31`;
   const branchId = checkBranch(branch_id);
 

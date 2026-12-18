@@ -13,6 +13,7 @@ const { listMetrics, getMetric } = require('../../utils/crmGoalMetrics');
 const { resolveCurrentPeriod, listRecentPeriods } = require('../../utils/crmGoalPeriods');
 const { getOrRecalculateProgress } = require('../../services/crmGamificationService');
 const { buildGoalAlert } = require('../../utils/crmGoalAlerts');
+const { coToday } = require('../../utils/colombiaTime');
 
 const CAN_MANAGE = ['admin', 'manager', 'super_admin'];
 
@@ -293,7 +294,7 @@ const getCompliance = async (req, res) => {
       order: [['goal_type', 'ASC'], ['created_at', 'DESC']],
     });
 
-    const today = new Date().toISOString().slice(0, 10);
+    const today = coToday();
     const data = [];
 
     for (const goal of goals) {

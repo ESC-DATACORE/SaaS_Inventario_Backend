@@ -46,6 +46,7 @@ exports.preview = async (req, res) => {
 const { generateLoanPaymentEntry } = require('../../services/accounting/autoEntries.service');
 const logger = require('../../config/logger');
 const { parsePagination, buildPagination } = require('../../utils/pagination');
+const { coToday } = require('../../utils/colombiaTime');
 
 const LOAN_TYPES = ['bancario', 'tercero'];
 
@@ -119,7 +120,7 @@ exports.report = async (req, res) => {
     const in30Days = new Date();
     in30Days.setUTCDate(in30Days.getUTCDate() + 30);
     const in30DaysStr = in30Days.toISOString().slice(0, 10);
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = coToday();
 
     const upcoming = await LoanInstallment.findAll({
       where: {
@@ -270,7 +271,7 @@ exports.payInstallment = async (req, res) => {
     }
 
     const { payment_method, payment_date } = req.body;
-    const paidDate = payment_date || new Date().toISOString().slice(0, 10);
+    const paidDate = payment_date || coToday();
 
     await installment.update({ status: 'pagada', paid_date: paidDate, payment_method: payment_method || null });
 

@@ -3,6 +3,7 @@ const { EnsambladoraTecnicoAsesor } = require('../../models');
 const { consultarTecnico } = require('../../services/ensambladora/coreApiClient');
 const { sendEventToCore } = require('../../services/ensambladora/syncOutboundClient');
 const logger = require('../../config/logger');
+const { coToday } = require('../../utils/colombiaTime');
 
 /**
  * GET /api/ensambladora/tecnicos
@@ -43,7 +44,7 @@ async function vincular(req, res) {
     sync_estado: 'pendiente',
   });
 
-  const fechaInicio = new Date().toISOString().slice(0, 10);
+  const fechaInicio = coToday();
 
   const envio = await sendEventToCore({
     tenantId: req.tenant_id,
@@ -77,7 +78,7 @@ async function desvincular(req, res) {
     return res.status(404).json({ success: false, code: 'no_encontrado', message: 'No hay un técnico/asesor local con ese documento' });
   }
 
-  const fechaFin = new Date().toISOString().slice(0, 10);
+  const fechaFin = coToday();
 
   const envio = await sendEventToCore({
     tenantId: req.tenant_id,

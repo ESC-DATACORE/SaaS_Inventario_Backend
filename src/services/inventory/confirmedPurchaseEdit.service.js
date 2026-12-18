@@ -23,12 +23,13 @@
 'use strict';
 
 const { Op } = require('sequelize');
+const { coToday } = require('../../utils/colombiaTime');
 
 const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const round4 = (n) => Math.round((Number(n) + Number.EPSILON) * 10000) / 10000;
 
 function dateOnly(value) {
-  if (!value) return new Date().toISOString().slice(0, 10);
+  if (!value) return coToday();
   if (value instanceof Date) return value.toISOString().slice(0, 10);
   return String(value).slice(0, 10);
 }

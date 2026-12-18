@@ -5,6 +5,7 @@
 // Mismo estilo que reportsExcel.service.js.
 
 const ExcelJS = require('exceljs');
+const { fmtCoDateTime } = require('../../utils/colombiaTime');
 
 const RED = 'FF8B0000';
 const DARK = 'FF374151';
@@ -25,7 +26,7 @@ function header(sheet, { title, tenant, subtitle, generatedByName, cols }) {
     [`${title} — ${tenant?.company_name || ''}`, { bold: true, size: 14, color: { argb: RED } }],
     [tenant?.tax_id ? `NIT: ${tenant.tax_id}` : '', { size: 9, color: { argb: GRAY } }],
     [subtitle, { size: 10, color: { argb: DARK } }],
-    [`Marco técnico: NIIF para Pymes (Grupo 2). Generado: ${new Date().toLocaleString('es-CO')}${generatedByName ? ' · ' + generatedByName : ''}`, { size: 9, italic: true, color: { argb: GRAY } }],
+    [`Marco técnico: NIIF para Pymes (Grupo 2). Generado: ${fmtCoDateTime(new Date())}${generatedByName ? ' · ' + generatedByName : ''}`, { size: 9, italic: true, color: { argb: GRAY } }],
   ];
   lines.forEach(([text, font], i) => {
     sheet.mergeCells(`A${i + 1}:${last}${i + 1}`);

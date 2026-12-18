@@ -24,7 +24,7 @@ const { getKit } = require('../dian/dianKitAdapter');
 const dianApiService = require('../dian/dianApiService');
 const { isSimulation, simulationConfig, simulatedResponse } = require('../dian/dianSimulation');
 const { buildEventXml, CLAIM_REASONS } = require('./radianXmlBuilder');
-const { coDateStr, formatCo } = require('../../utils/colombiaTime');
+const { coDateStr, formatCo, coToday } = require('../../utils/colombiaTime');
 const { addBusinessDays, isWithinBusinessDeadline } = require('./businessDays');
 // Contado/crédito decidido al emitir la factura (sales.payment_form)
 const { isCreditSale } = require('../sales/paymentTerms.service');
@@ -812,7 +812,7 @@ async function emitPago045(saleId, tenantId, userId, { amount, paymentDate, paym
   // activo; si no, el emisor mismo — MEJOR ESFUERZO, el Anexo no detalla
   // este caso con el mismo nivel de precisión que el resto.
   const payeeNit = sale.radian_circulation?.holder_nit || null;
-  const payDate = paymentDate || new Date().toISOString().slice(0, 10);
+  const payDate = paymentDate || coToday();
 
   const result = await sendRadianEvent({
     eventCode: '045', tenantId, userId, saleId: sale.id,

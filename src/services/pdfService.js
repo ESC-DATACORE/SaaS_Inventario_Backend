@@ -6,6 +6,7 @@ const http = require('http');
 const QRCode = require('qrcode');
 const { groupComboLines, collapseComboLinesForDian } = require('../utils/comboLines');
 const { meterLabel, defaultMeterUnit } = require('../constants/vehicleTypes');
+const { fmtCoDate, fmtCoDateTime } = require('../utils/colombiaTime');
 
 const DOCUMENT_TYPES = {
   factura:      { title: 'FACTURA',       numberLabel: 'FACTURA No.'        },
@@ -813,7 +814,7 @@ async function drawDiagnosisSection(doc, sale, y, { MARGIN, INNER_W, gray, black
 
 /* ── HELPERS ────────────────────────────────────────────────── */
 function formatDate(date) {
-  return new Date(date).toLocaleDateString('es-CO');
+  return fmtCoDate(date);
 }
 
 function formatCurrency(value) {
@@ -884,7 +885,7 @@ const generatePaymentReceiptPDF = async (res, sale, tenant, payment) => {
       .text(recNum, MARGIN, y + 4, { width: INNER_W, align: 'center' });
 
     const dtStr = payment.date
-      ? new Date(payment.date).toLocaleString('es-CO', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+      ? fmtCoDateTime(payment.date, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
       : formatDate(new Date());
     doc.font('Helvetica').fontSize(7.5).fillColor('#bfdbfe')
       .text(dtStr, MARGIN, y + 18, { width: INNER_W, align: 'center' });
@@ -1063,7 +1064,7 @@ const generateCashFlowPDF = async (res, cashFlow, tenant, filters = {}, generate
       .text(`Periodo: ${formatDateStr(filters.from_date) || 'inicio'} — ${formatDateStr(filters.to_date) || 'hoy'}`,
         MARGIN, y + 18, { width: INNER_W, align: 'right' });
     doc.font('Helvetica').fontSize(7.5).fillColor(gray)
-      .text(`Generado: ${new Date().toLocaleString('es-CO')}${generatedByName ? ' · ' + generatedByName : ''}`,
+      .text(`Generado: ${fmtCoDateTime(new Date())}${generatedByName ? ' · ' + generatedByName : ''}`,
         MARGIN, y + 30, { width: INNER_W, align: 'right' });
 
     y += 55;

@@ -21,6 +21,7 @@ const TenantSubscription = require('../../models/subscriptions/TenantSubscriptio
 const SubscriptionPlan = require('../../models/subscriptions/SubscriptionPlan');
 const ncfClient = require('./ncfClient');
 const logger = require('../../config/logger');
+const { fmtCoDate } = require('../../utils/colombiaTime');
 
 const ANTICIPATION_DAYS = Number(process.env.NCF_ANTICIPATION_DAYS || 7);
 const GRACE_DAYS = Number(process.env.NCF_SUSPENSION_GRACE_DAYS || 2);
@@ -81,7 +82,7 @@ function construirPrefactura(tenant) {
       regimen_code: tenant.ncf_regimen_code || 'O-47',
     },
     items: [{
-      descripcion: `Suscripción Pitbox - ${sub.plan?.name || 'Plan'} - ${sub.billing_cycle === 'yearly' ? 'Anual' : 'Mensual'} (vence ${new Date(sub.next_billing_date).toLocaleDateString('es-CO')})`,
+      descripcion: `Suscripción Pitbox - ${sub.plan?.name || 'Plan'} - ${sub.billing_cycle === 'yearly' ? 'Anual' : 'Mensual'} (vence ${fmtCoDate(sub.next_billing_date)})`,
       cantidad: 1,
       valor_unitario: subtotal,
       iva,
@@ -249,7 +250,7 @@ async function revisarSuspensiones() {
     await tenant.update({ subscription_status: 'suspended' });
     await sub.update({ status: 'suspended' });
 
-    logger.warn(`[NCF Sync] Tenant ${tenant.id} (${tenant.business_name || tenant.company_name}) suspendido por impago -- venció ${new Date(sub.next_billing_date).toLocaleDateString('es-CO')}, gracia de ${GRACE_DAYS} días agotada`);
+    logger.warn(`[NCF Sync] Tenant ${tenant.id} (${tenant.business_name || tenant.company_name}) suspendido por impago -- venció ${fmtCoDate(sub.next_billing_date)}, gracia de ${GRACE_DAYS} días agotada`);
 
     try {
       const emailService = require('../emailService');

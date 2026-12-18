@@ -1,6 +1,7 @@
 // backend/src/services/accounting/journalEntry.service.js
 const { Op } = require('sequelize');
 const logger = require('../../config/logger');
+const { coToday, coDay } = require('../../utils/colombiaTime');
 
 /**
  * Genera el consiguiente número de asiento para el tenant: AST-2026-00001
@@ -57,9 +58,9 @@ async function getMappedAccountId(tenantId, eventType, transaction) {
  */
 async function getOrCreatePeriod(tenantId, entryDate, transaction) {
   const { FiscalPeriod } = require('../../models');
-  const d = new Date(entryDate);
-  const year = d.getFullYear();
-  const month = d.getMonth() + 1;
+  // Día colombiano: un instante de las 7 p. m. en adelante no debe caer en
+  // el día (ni el mes) siguiente por leerse en UTC.
+  const [year, month] = coDay(entryDate || new Date()).split('-').map(Number);
 
   let period = await FiscalPeriod.findOne({ where: { tenant_id: tenantId, year, month }, transaction });
   if (!period) {
@@ -95,6 +96,8 @@ async function createDraftEntry(tenantId, { branchId, entryDate, sourceType, sou
     throw new Error(`El asiento no cuadra: débito ${totalDebit} vs crédito ${totalCredit}`);
   }
 
+  // entry_date es DATEONLY: un instante se guardaría con el día UTC.
+  entryDate = coDay(entryDate || new Date());
   const entryNumber = await generateEntryNumber(tenantId, transaction);
   const period = await getOrCreatePeriod(tenantId, entryDate, transaction);
 
@@ -164,7 +167,7 @@ async function updateDraftEntry(entryId, tenantId, { entryDate, description, bra
     throw new Error(`El asiento no cuadra: débito ${totalDebit} vs crédito ${totalCredit}`);
   }
 
-  const newEntryDate = entryDate || entry.entry_date;
+  const newEntryDate = coDay(entryDate || entry.entry_date);
   const period = await getOrCreatePeriod(tenantId, newEntryDate, transaction);
   if (period.status === 'closed') {
     throw new Error(`El período ${period.month}/${period.year} está cerrado, no se pueden editar asientos en esa fecha`);
@@ -282,7 +285,7 @@ async function reverseEntry(originalEntryId, tenantId, userId, reason, transacti
     tenantId,
     {
       branchId: original.branch_id,
-      entryDate: new Date().toISOString().slice(0, 10),
+      entryDate: coToday(),
       sourceType: 'adjustment',
       sourceId: original.source_id,
       description: `Reversión de ${original.entry_number} — ${reason || 'origen cancelado/devuelto'}`,
@@ -330,9 +333,9 @@ async function safeAutoGenerate(fn, context, { rethrow = false } = {}) {
  */
 async function assertPeriodOpen(tenantId, date = new Date(), transaction) {
   const { FiscalPeriod } = require('../../models');
-  const d = new Date(date);
+  const [year, month] = coDay(date || new Date()).split('-').map(Number);
   const period = await FiscalPeriod.findOne({
-    where: { tenant_id: tenantId, year: d.getFullYear(), month: d.getMonth() + 1 },
+    where: { tenant_id: tenantId, year, month },
     attributes: ['status', 'year', 'month'],
     transaction,
   });

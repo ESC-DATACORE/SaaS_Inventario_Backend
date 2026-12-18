@@ -11,6 +11,7 @@ const { createMovement } = require('./movements.controller');
 const { isValidMargin, marginRangeMessage } = require('../../utils/salePricing');
 const { inheritedMarginFor, getMarginMethod } = require('../../services/inventory/productMargin.service');
 const { searchMatch } = require('../../utils/searchText');
+const { coToday } = require('../../utils/colombiaTime');
 
 // Debe reflejar exactamente el CHECK constraint de la tabla products
 // (ver 20260101000000-baseline-core-inventory-tables.js) -- si diverge,
@@ -579,7 +580,7 @@ const createProduct = async (req, res) => {
           quantity: initialQuantity,
           unit_cost: initialCost,
           user_id: req.user.id,
-          movement_date: new Date().toISOString().split('T')[0],
+          movement_date: coToday(),
           notes: 'Stock inicial al crear el producto',
         }, transaction);
       }

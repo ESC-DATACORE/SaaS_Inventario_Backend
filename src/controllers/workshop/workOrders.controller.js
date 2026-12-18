@@ -3245,7 +3245,7 @@ async function generateSaleCore(req) {
           quantity:        item.quantity,
           unit_cost,
           user_id:         req.user.id,
-          movement_date:   new Date().toISOString().split('T')[0],
+          movement_date:   coToday(),
           notes:           `Remisión ${sale_number} - OT ${order.order_number}`,
         }, transaction);
       }
@@ -3711,6 +3711,7 @@ const getPaymentHistory = async (req, res) => {
 
 // ── PDF GENERATION ───────────────────────────────────────────────────────────
 const { generatePaymentReceiptBuffer, generateIntakeFormBuffer, generateWorkOrderPDFBuffer, generateTechSheetBuffer } = require('../../services/workshopPdfService');
+const { coToday, fmtCoDate } = require('../../utils/colombiaTime');
 async function getOrderWithTenant(id, tenant_id) {
   const { WorkOrderDiagnosisMark, DiagramTemplate } = require('../../models');
   const order = await WorkOrder.findOne({
@@ -3945,8 +3946,8 @@ const getReport = async (req, res) => {
         customer:          customerName,
         vehicle:           o.vehicle ? `${o.vehicle.brand || ''} ${o.vehicle.model || ''} - ${o.vehicle.plate}`.trim() : '',
         technician:        techName,
-        created_at:        o.created_at ? new Date(o.created_at).toLocaleDateString('es-CO') : '',
-        delivered_at:      o.delivered_at ? new Date(o.delivered_at).toLocaleDateString('es-CO') : '',
+        created_at:        o.created_at ? fmtCoDate(o.created_at) : '',
+        delivered_at:      o.delivered_at ? fmtCoDate(o.delivered_at) : '',
         resolution_days:   resolutionDays,
         labor_total:       laborTotal,
         parts_total:       partsTotal,

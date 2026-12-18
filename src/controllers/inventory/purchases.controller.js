@@ -71,6 +71,7 @@ const creationCashPayment = (amount, method, date, user_id, sessionLink = {}) =>
 });
 // Liga el pago a la caja abierta de la sede (ver cashSession.service#outflowSessionLink).
 const { outflowSessionLink } = require('../../services/finance/cashSession.service');
+const { coToday, coDay } = require('../../utils/colombiaTime');
 
 
 /**
@@ -1221,7 +1222,7 @@ const receivePurchase = async (req, res) => {
 
     const movementDate = receipt_date
       ? String(receipt_date).slice(0, 10)
-      : (purchase.purchase_date ? new Date(purchase.purchase_date).toISOString().split('T')[0] : new Date().toISOString().split('T')[0]);
+      : (purchase.purchase_date ? coDay(purchase.purchase_date) : coToday());
     const receiptItems = [];
     const ivaDeductible = !(await require('../../services/accounting/autoEntries.service').purchaseIvaToCost(purchase, tenant_id));
 

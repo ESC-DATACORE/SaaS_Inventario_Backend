@@ -38,6 +38,7 @@ function scheduleAlertCheck(product_id, tenant_id, transaction) {
   ids.add(product_id);
 }
 const { resolveBranchFilter } = require('../../utils/branchFilter');
+const { coToday } = require('../../utils/colombiaTime');
 
 /**
  * Obtener todos los movimientos con filtros y paginación
@@ -356,7 +357,7 @@ const getMovementsStats = async (req, res) => {
     const { sequelize } = require('../../config/database');
 
     // Total de movimientos hoy
-    const today = new Date().toISOString().split('T')[0];
+    const today = coToday();
     const movementsToday = await InventoryMovement.count({
       where: {
         tenant_id,

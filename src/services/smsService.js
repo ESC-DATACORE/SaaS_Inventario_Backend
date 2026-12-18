@@ -4,6 +4,7 @@
  */
 
 const { sendInfobipSMS } = require('../config/infobip');
+const { fmtCoDate } = require('../utils/colombiaTime');
 
 /**
  * Enviar SMS usando el proveedor configurado
@@ -110,7 +111,7 @@ const sendInvoiceReminderSMS = async (tenantId, invoice) => {
       return { success: false, error: 'Usuario sin teléfono' };
     }
 
-    const dueDate = new Date(invoice.due_date).toLocaleDateString('es-CO');
+    const dueDate = fmtCoDate(invoice.due_date);
     const message = `Recordatorio: Tu factura ${invoice.invoice_number} por $${parseFloat(invoice.total_amount).toLocaleString('es-CO')} vence el ${dueDate}. Evita intereses de mora.`;
 
     console.log(`📱 [SMS] Enviando recordatorio de factura a: ${user.phone}`);

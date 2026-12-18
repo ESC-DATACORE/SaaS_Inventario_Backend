@@ -16,6 +16,7 @@
 // el admin pueda corregirlo y reintentar.
 const { Op } = require('sequelize');
 const { findEmployeeForUser } = require('../../utils/crmRewardMatching');
+const { coToday } = require('../../utils/colombiaTime');
 
 const COMMISSION_PAYROLL_MODES = ['salarial', 'no_salarial', 'no_reportar'];
 
@@ -89,7 +90,7 @@ async function chargeCommissionToPayroll(settlement, technician) {
     return settlement.payroll_status;
   }
 
-  const dateStr = settlement.date_to || new Date().toISOString().slice(0, 10);
+  const dateStr = settlement.date_to || coToday();
   const period = await findOpenPayrollPeriod(settlement.tenant_id, dateStr);
   if (!period) {
     await settlement.update({

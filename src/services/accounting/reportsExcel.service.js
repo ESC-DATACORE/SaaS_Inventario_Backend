@@ -1,5 +1,6 @@
 // backend/src/services/accounting/reportsExcel.service.js
 const ExcelJS = require('exceljs');
+const { fmtCoDateTime } = require('../../utils/colombiaTime');
 
 /* ── PALETA (misma que excelService.js — consistencia visual) ────── */
 const RED = 'FF8B0000';
@@ -42,7 +43,7 @@ function addHeader(sheet, { title, tenant, subtitle, generatedByName, mergeCols 
   sheet.getCell('A3').font = { size: 10, color: { argb: DARK } };
 
   sheet.mergeCells(`A4:${mergeCols}4`);
-  sheet.getCell('A4').value = `Generado: ${new Date().toLocaleString('es-CO')}${generatedByName ? ' · ' + generatedByName : ''}`;
+  sheet.getCell('A4').value = `Generado: ${fmtCoDateTime(new Date())}${generatedByName ? ' · ' + generatedByName : ''}`;
   sheet.getCell('A4').font = { size: 9, italic: true, color: { argb: 'FF6B7280' } };
 }
 

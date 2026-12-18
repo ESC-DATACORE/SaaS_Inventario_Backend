@@ -8,6 +8,7 @@ const { cellToText, parseLocaleNumber } = require('../../utils/excelCell');
 const { suggestedSalePrice, isValidMargin, marginRangeMessage } = require('../../utils/salePricing');
 const { loadMarginResolver } = require('../../services/inventory/productMargin.service');
 const { nextMovementNumbers } = require('../../services/inventory/movementNumber.service');
+const { coToday } = require('../../utils/colombiaTime');
 
 const MAX_REPORTED_ERRORS = 300;
 
@@ -694,7 +695,7 @@ const bulkImportProductsInner = async (req, res) => {
       // secuencia, sin chocar con movimientos que se crean a la vez.
       const movementNumbers = await nextMovementNumbers(stockedRows.length);
 
-      const today = new Date().toISOString().split('T')[0];
+      const today = coToday();
       const movementPayload = stockedRows.map((row, idx) => {
         const productId = skuToId.get(row.sku);
         const totalCost = row.quantity * row.unit_cost;

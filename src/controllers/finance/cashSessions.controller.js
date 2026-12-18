@@ -7,6 +7,7 @@ const { CashSession, Branch, User } = require('../../models');
 const { buildCashFlow, shiftDate } = require('./cashflow.controller');
 const { getOpenSession } = require('../../services/finance/cashSession.service');
 const { parsePagination, buildPagination } = require('../../utils/pagination');
+const { coDay } = require('../../utils/colombiaTime');
 
 const ZERO_BUCKET = { efectivo: 0, tarjeta: 0, transferencia: 0, otro: 0 };
 
@@ -41,7 +42,7 @@ const filterBySession = (transactions, session) =>
 // (abierta: hasta hoy, sin tope). filterBySession decide cuáles son suyos.
 const sessionCashFlow = (session) => buildCashFlow(session.tenant_id, {
   from_date: session.session_date, // 'YYYY-MM-DD' (DATEONLY)
-  to_date: session.closed_at ? shiftDate(new Date(session.closed_at).toISOString().slice(0, 10), 1) : undefined,
+  to_date: session.closed_at ? shiftDate(coDay(session.closed_at), 1) : undefined,
   branch_id: session.branch_id,
   cash_session_id: session.id,
 });

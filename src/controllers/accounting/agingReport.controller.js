@@ -21,6 +21,7 @@ const { AccountMapping } = require('../../models');
 const { getCurrentSchema } = require('../../config/tenantContext');
 const { generateAgingExcel } = require('../../services/accounting/reportsExcel.service');
 const { generateAgingPDF } = require('../../services/accounting/reportsPdf.service');
+const { coToday } = require('../../utils/colombiaTime');
 
 const BUCKETS = [
   { key: 'current', label: 'Sin vencer', min: -Infinity, max: 0 },
@@ -78,7 +79,7 @@ function applyFifo(movements) {
 
 async function fetchAging(req) {
   const type = req.query.type === 'supplier' ? 'supplier' : 'customer';
-  const asOf = req.query.as_of || new Date().toISOString().slice(0, 10);
+  const asOf = req.query.as_of || coToday();
   const branchId = req.query.branch_id || null;
 
   const mappingEvent = type === 'customer' ? 'sale_receivable' : 'purchase_payable';

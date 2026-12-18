@@ -7,13 +7,14 @@ const PDFDocument = require('pdfkit');
 const { downloadImage } = require('../pdfService');
 const { drawSignatureBlocks, fmtDateTime } = require('../projects/actaPdfCommon');
 const { SIGN_ROLES } = require('./toolBatches.service');
+const { fmtCoDate } = require('../../utils/colombiaTime');
 
 const HEX = /^#?([0-9a-f]{6})$/i;
 const accentOf = (tenant) => {
   const m = HEX.exec(String(tenant?.primary_color || '').trim());
   return m ? `#${m[1]}` : '#1e3a8a';
 };
-const fmtDay = (v) => (v ? new Date(`${v}T12:00:00`).toLocaleDateString('es-CO', { day: 'numeric', month: 'long', year: 'numeric' }) : '—');
+const fmtDay = (v) => (v ? fmtCoDate(`${v}T12:00:00`, { day: 'numeric', month: 'long', year: 'numeric' }) : '—');
 const CONDITION = { good: 'Buen estado', damaged: 'Con daño', lost: 'Perdida' };
 
 async function generateToolBatchActaPdf({ data, tenant }) {

@@ -1,6 +1,7 @@
 const { sequelize } = require('../../config/database');
 const { QueryTypes } = require('sequelize');
 const { getCurrentSchema } = require('../../config/tenantContext');
+const { coToday } = require('../../utils/colombiaTime');
 const {
   generateTrialBalanceExcel,
   generateBalanceGeneralExcel,
@@ -86,7 +87,7 @@ exports.trialBalance = async (req, res) => {
 };
 
 async function fetchBalanceGeneral(req) {
-    const asOf = req.query.as_of || new Date().toISOString().slice(0, 10);
+    const asOf = req.query.as_of || coToday();
     const branch_id = req.query.branch_id || null;
 
     // Sin calificar schema, estas dos queries siempre leían "public" -- para

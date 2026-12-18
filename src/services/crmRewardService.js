@@ -19,12 +19,13 @@ const { getMetric } = require('../utils/crmGoalMetrics');
 const { listRecentPeriods } = require('../utils/crmGoalPeriods');
 const { getOrRecalculateProgress } = require('./crmGamificationService');
 const { mapUsersToEmployees } = require('../utils/crmRewardMatching');
+const { coToday } = require('../utils/colombiaTime');
 
 // Cuántos períodos hacia atrás se miran para calcular la racha. 12 cubre un
 // año de metas mensuales sin volver costosa la consulta.
 const STREAK_LOOKBACK_PERIODS = 12;
 
-const todayStr = () => new Date().toISOString().slice(0, 10);
+const todayStr = () => coToday();
 
 // ── Tiers ────────────────────────────────────────────────────────────────
 // Condiciones soportadas en `tiers[].condition` (§10.2):

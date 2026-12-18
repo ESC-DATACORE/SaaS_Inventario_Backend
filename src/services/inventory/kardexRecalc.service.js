@@ -34,6 +34,7 @@
 
 const { Op } = require('sequelize');
 const { weightedAverageCost } = require('../../utils/costResolver');
+const { coToday } = require('../../utils/colombiaTime');
 
 const SETTING_IN = new Set(['purchase_receipt', 'adjustment_in', 'initial_stock', 'physical_count', 'supplier_return_reversal', 'product_initial_stock', 'product_bulk_import']);
 const AVERAGE_IN = new Set(['customer_return', 'sale_reversal']);
@@ -259,7 +260,7 @@ async function recalculateKardex({ tenantId, productId = null, from = null, appl
       const [y, mo] = month.split('-').map(Number);
       const monthEnd = new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10);
       let entryDate = monthEnd;
-      try { await assertPeriodOpen(tenantId, `${monthEnd}T12:00:00`, t); } catch { entryDate = new Date().toISOString().slice(0, 10); }
+      try { await assertPeriodOpen(tenantId, `${monthEnd}T12:00:00`, t); } catch { entryDate = coToday(); }
       const lines = [];
       let net = 0;
       for (const it of items) {

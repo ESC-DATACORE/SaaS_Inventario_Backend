@@ -9,6 +9,7 @@
 // Qué es "próximo a vencer": no un número fijo de días para todo tipo de
 // meta — 2 días son urgentes para una meta semanal pero irrelevantes para
 // una campaña de 3 meses. El umbral es relativo a la duración del período.
+const { coDay } = require('./colombiaTime');
 const URGENCY_RATIO = 0.25; // últimos 25% del período = "por vencer"
 const CRITICAL_RATIO = 0.10; // últimos 10% del período = "urgente"
 const MIN_URGENCY_DAYS = 1;
@@ -21,7 +22,7 @@ function daysBetween(a, b) {
 // Cuántos días le quedan al período visto desde `now`, y qué fracción del
 // período total ya transcurrió.
 function periodTiming(period, now = new Date()) {
-  const today = now.toISOString().slice(0, 10);
+  const today = coDay(now);
   const totalDays = Math.max(1, daysBetween(period.period_start, period.period_end) + 1);
   const daysRemaining = Math.max(0, daysBetween(today, period.period_end));
   const elapsedRatio = 1 - (daysRemaining / totalDays);

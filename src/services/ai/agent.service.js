@@ -12,6 +12,7 @@
 const { chatCompletion } = require('./aiClient');
 const { TOOL_DEFINITIONS, TOOL_EXECUTORS } = require('./tools');
 const logger = require('../../config/logger');
+const { coToday } = require('../../utils/colombiaTime');
 
 const MAX_TOOL_ITERATIONS = 5; // evita loops infinitos si el modelo insiste en pedir tools
 
@@ -42,7 +43,7 @@ Reglas estrictas que SIEMPRE debes seguir:
 function buildSystemPrompt(req) {
   const empresa = req.tenant?.name || 'tu empresa';
   const rol = req.user?.role || 'usuario';
-  const hoy = new Date().toISOString().slice(0, 10);
+  const hoy = coToday();
   return `${STATIC_RULES}
 
 Contexto de esta conversación:

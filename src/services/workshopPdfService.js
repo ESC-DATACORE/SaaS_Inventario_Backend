@@ -12,10 +12,10 @@ const COP = n =>
   new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(n || 0);
 
 const fmtDate = d =>
-  d ? new Date(d).toLocaleDateString('es-CO', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '—';
+  d ? fmtCoDate(d, { day: '2-digit', month: '2-digit', year: 'numeric' }) : '—';
 
 const fmtDateTime = d =>
-  d ? new Date(d).toLocaleString('es-CO', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
+  d ? fmtCoDateTime(d, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
 
 // Caja de texto que crece con el contenido: nunca recorta. Si no cabe en lo que
 // queda de la página, sigue en la siguiente. Devuelve la `y` debajo de la caja.
@@ -1280,6 +1280,7 @@ const generateTechSheetPDF = async (res, order, tenant) => {
     completo en memoria y se envía de una sola vez)
    ══════════════════════════════════════════════════════════════ */
 const { Writable } = require('stream');
+const { fmtCoDate, fmtCoDateTime } = require('../utils/colombiaTime');
 
 function createBufferStream() {
   const chunks = [];

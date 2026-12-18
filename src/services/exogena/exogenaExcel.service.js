@@ -8,6 +8,7 @@
 // al MUISCA sigue siendo el XML.
 
 const ExcelJS = require('exceljs');
+const { fmtCoDateTime } = require('../../utils/colombiaTime');
 
 const DARK = 'FF374151';
 const WHITE = 'FFFFFFFF';
@@ -178,7 +179,7 @@ async function buildExogenaWorkbook({ formatCode, formatName, version, year, rec
     { text: `INFORMACIÓN EXÓGENA — FORMATO ${formatCode}${version ? ` (v${version})` : ''} — ${tenant?.company_name || ''}`, font: { bold: true, size: 14, color: { argb: RED } } },
     { text: `${formatName || ''}${tenant?.tax_id ? `  ·  NIT: ${tenant.tax_id}` : ''}`, font: { size: 10, color: { argb: DARK } } },
     { text: `Año gravable: ${year}  ·  ${records.length} registro(s)${skipped?.length ? `  ·  ${skipped.length} excluido(s), ver hoja "Excluidos"` : ''}`, font: { size: 10, color: { argb: DARK } } },
-    { text: `Generado: ${new Date().toLocaleString('es-CO')}  ·  Documento de revisión — el archivo que se presenta a la DIAN es el XML.`, font: { size: 9, italic: true, color: { argb: 'FF6B7280' } } },
+    { text: `Generado: ${fmtCoDateTime(new Date())}  ·  Documento de revisión — el archivo que se presenta a la DIAN es el XML.`, font: { size: 9, italic: true, color: { argb: 'FF6B7280' } } },
   ]);
 
   sheet.columns = columns.map((c) => ({ key: c.key, width: c.numeric ? 18 : Math.min(Math.max(c.label.length, 10), 32) }));

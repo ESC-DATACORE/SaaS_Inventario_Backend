@@ -21,6 +21,7 @@ const { sha256, VA_RE } = require('./clinicalContent');
 const professionals = require('./professionals.service');
 const encounters = require('./encounters.service');
 const { DIVIPOLA_CITIES_BY_CODE } = require('../../data/divipola-colombia');
+const { coToday } = require('../../utils/colombiaTime');
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -207,7 +208,7 @@ async function annul(tenantId, id, branchId, reason, userId) {
 async function listByPatient(tenantId, patientId) {
   const rows = await OcPrescription.findAll({ where: { tenant_id: tenantId, patient_id: patientId }, order: [['issued_at', 'DESC']] });
   const annulled = await encounters.annulmentsFor(tenantId, 'oc_prescription', rows.map((r) => r.id));
-  const today = new Date().toISOString().slice(0, 10);
+  const today = coToday();
   return rows.map((r) => ({
     ...r.get({ plain: true }),
     annulment: annulled.get(r.id) || null,

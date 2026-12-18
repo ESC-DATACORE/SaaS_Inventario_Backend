@@ -1,6 +1,7 @@
 /* eslint-disable indent */
 const axios = require('axios');
 const logger = require('../config/logger');
+const { fmtCoDate } = require('../utils/colombiaTime');
 
 // Envío vía API HTTP de Brevo (no SMTP) — evita el bloqueo de puertos
 // salientes SMTP que aplican plataformas como Railway.
@@ -91,7 +92,7 @@ const emailTemplates = {
       <p>Se ha emitido tu factura correspondiente al periodo ${invoice.period_month}/${invoice.period_year}.</p>
       <p><strong>Número de factura:</strong> ${invoice.invoice_number}</p>
       <p><strong>Monto total:</strong> $${parseFloat(invoice.total_amount).toLocaleString('es-CO')}</p>
-      <p><strong>Fecha de vencimiento:</strong> ${new Date(invoice.due_date).toLocaleDateString('es-CO')}</p>
+      <p><strong>Fecha de vencimiento:</strong> ${fmtCoDate(invoice.due_date)}</p>
       <hr><p><small>Sistema de Control de Inventario</small></p>
     `,
     text: `Hola ${user.first_name}, factura #${invoice.invoice_number} emitida por $${invoice.total_amount}.`,
@@ -103,7 +104,7 @@ const emailTemplates = {
       <h2>Hola ${user.first_name},</h2>
       <p>Tu factura #${invoice.invoice_number} vence en <strong>${daysUntilDue} días</strong>.</p>
       <p><strong>Monto pendiente:</strong> $${parseFloat(invoice.total_amount).toLocaleString('es-CO')}</p>
-      <p><strong>Fecha de vencimiento:</strong> ${new Date(invoice.due_date).toLocaleDateString('es-CO')}</p>
+      <p><strong>Fecha de vencimiento:</strong> ${fmtCoDate(invoice.due_date)}</p>
       <hr><p><small>Sistema de Control de Inventario</small></p>
     `,
     text: `Hola ${user.first_name}, tu factura #${invoice.invoice_number} vence en ${daysUntilDue} días.`,
@@ -128,7 +129,7 @@ const emailTemplates = {
       <p><strong>Factura:</strong> #${invoice.invoice_number}</p>
       <p><strong>Monto pagado:</strong> $${parseFloat(payment.amount).toLocaleString('es-CO')}</p>
       <p><strong>Método:</strong> ${payment.payment_method}</p>
-      <p><strong>Fecha:</strong> ${new Date(payment.payment_date).toLocaleDateString('es-CO')}</p>
+      <p><strong>Fecha:</strong> ${fmtCoDate(payment.payment_date)}</p>
       <hr><p><small>Sistema de Control de Inventario</small></p>
     `,
     text: `Hola ${user.first_name}, pago de $${payment.amount} para factura #${invoice.invoice_number} confirmado.`,
@@ -144,7 +145,7 @@ const emailTemplates = {
       <h2>Hola ${user.first_name},</h2>
       <p>Tienes un pago pendiente por tu suscripción a Pitbox.</p>
       <p><strong>Monto:</strong> $${parseFloat(data.total).toLocaleString('es-CO')} ${data.moneda || 'COP'}</p>
-      ${data.fecha_limite_pago ? `<p><strong>Fecha límite:</strong> ${new Date(data.fecha_limite_pago).toLocaleDateString('es-CO')}</p>` : ''}
+      ${data.fecha_limite_pago ? `<p><strong>Fecha límite:</strong> ${fmtCoDate(data.fecha_limite_pago)}</p>` : ''}
       <p><a href="${data.payment_link_url}" style="display:inline-block;padding:10px 20px;background:#146B4C;color:#fff;border-radius:4px;text-decoration:none;">Pagar ahora</a></p>
       <hr><p><small>ESC DataCore Solutions -- Facturación de suscripciones Pitbox</small></p>
     `,
@@ -168,7 +169,7 @@ const emailTemplates = {
     subject: '⚠️ Tu servicio de Pitbox fue suspendido por falta de pago',
     html: `
       <h2>Hola ${user.first_name},</h2>
-      <p>Tu suscripción a Pitbox venció el ${new Date(data.fecha_vencimiento).toLocaleDateString('es-CO')} y no
+      <p>Tu suscripción a Pitbox venció el ${fmtCoDate(data.fecha_vencimiento)} y no
          registramos el pago dentro del plazo de gracia -- el servicio quedó suspendido.</p>
       <p>El acceso se reactiva automáticamente en cuanto se confirme el pago, sin necesidad de contactarnos.</p>
       ${data.payment_link_url ? `<p><a href="${data.payment_link_url}" style="display:inline-block;padding:10px 20px;background:#146B4C;color:#fff;border-radius:4px;text-decoration:none;">Pagar ahora</a></p>` : ''}
@@ -267,7 +268,7 @@ const emailTemplates = {
           <div style="background:#fef3c7;border-left:4px solid #f59e0b;padding:12px;margin:16px 0">
             Tu período de prueba vence en <strong>${days} ${days === 1 ? 'día' : 'días'}</strong>.
           </div>
-          <p>Vencimiento: <strong>${new Date(tenant.trial_ends_at).toLocaleDateString('es-CO', { year:'numeric', month:'long', day:'numeric' })}</strong></p>
+          <p>Vencimiento: <strong>${fmtCoDate(tenant.trial_ends_at, { year:'numeric', month:'long', day:'numeric' })}</strong></p>
           <p>Actualiza tu plan para continuar sin interrupciones.</p>
         </div>
         <div style="text-align:center;padding:16px;color:#6b7280;font-size:12px">© ${new Date().getFullYear()} ESC Data Core Solutions</div>
@@ -286,7 +287,7 @@ const emailTemplates = {
         <div style="padding:24px;background:#f9fafb;border:1px solid #e5e7eb;border-top:none">
           <p>Hola <strong>${tenant.company_name}</strong>,</p>
           <div style="background:#fee2e2;border-left:4px solid #ef4444;padding:12px;margin:16px 0">
-            Tu período finalizó el <strong>${new Date(tenant.trial_ends_at).toLocaleDateString('es-CO')}</strong>.
+            Tu período finalizó el <strong>${fmtCoDate(tenant.trial_ends_at)}</strong>.
           </div>
           <p>Tu cuenta fue suspendida temporalmente. Tus datos están seguros por 30 días.</p>
           <p>Selecciona un plan para reactivarla inmediatamente.</p>
@@ -309,7 +310,7 @@ const emailTemplates = {
           <div style="background:#d1fae5;border-left:4px solid #10b981;padding:12px;margin:16px 0">
             Tu período de prueba fue extendido por <strong>${days} días</strong>.
           </div>
-          <p>Nueva fecha de vencimiento: <strong>${new Date(tenant.trial_ends_at).toLocaleDateString('es-CO', { year:'numeric', month:'long', day:'numeric' })}</strong></p>
+          <p>Nueva fecha de vencimiento: <strong>${fmtCoDate(tenant.trial_ends_at, { year:'numeric', month:'long', day:'numeric' })}</strong></p>
         </div>
         <div style="text-align:center;padding:16px;color:#6b7280;font-size:12px">© ${new Date().getFullYear()} ESC Data Core Solutions</div>
       </div>
