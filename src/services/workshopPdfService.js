@@ -17,15 +17,53 @@ const fmtDate = d =>
 const fmtDateTime = d =>
   d ? new Date(d).toLocaleString('es-CO', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
 
-// Reduce el tamaño de fuente hasta que el texto quepa en `width`x`height`,
-// para no truncar observaciones largas con ellipsis.
-const fitFontSize = (doc, text, width, height, maxSize = 8.5, minSize = 6) => {
-  let size = maxSize;
-  doc.font('Helvetica');
-  while (size > minSize && doc.fontSize(size).heightOfString(text, { width }) > height) {
-    size -= 0.5;
-  }
-  return size;
+// Caja de texto que crece con el contenido: nunca recorta. Si no cabe en lo que
+// queda de la página, sigue en la siguiente. Devuelve la `y` debajo de la caja.
+const TEXT_BOX_BOTTOM = 712;
+const drawTextBox = (doc, title, value, y, { x = 40, width, size = 8.5, gap = 8, minHeight = 0 } = {}) => {
+  const PAD_TOP = 20;
+  const PAD_BOTTOM = 8;
+  const textW = width - 20;
+  const measure = (s) => doc.font('Helvetica').fontSize(size).heightOfString(s, { width: textW });
+  let rest = String(value || '').replace(/\r\n?/g, '\n').trim();
+  let first = true;
+
+  do {
+    const lineH = measure('Ág');
+    const needed = Math.max(PAD_TOP + (rest ? measure(rest) : 0) + PAD_BOTTOM, minHeight);
+    // Un texto corto pasa completo a la otra página; uno largo empieza aquí si
+    // caben al menos 3 líneas.
+    const pageRoom = TEXT_BOX_BOTTOM - 40;
+    const room = TEXT_BOX_BOTTOM - y;
+    if (needed > room && (needed <= pageRoom * 0.4 || room < PAD_TOP + PAD_BOTTOM + lineH * 3)) {
+      doc.addPage();
+      y = 40;
+    }
+    let chunk = rest;
+    const textRoom = TEXT_BOX_BOTTOM - y - PAD_TOP - PAD_BOTTOM;
+    if (rest && measure(rest) > textRoom) {
+      // Mayor prefijo que cabe (búsqueda binaria), cortado en un espacio.
+      let lo = 1;
+      let hi = rest.length;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (measure(rest.slice(0, mid)) <= textRoom) lo = mid; else hi = mid - 1;
+      }
+      const cut = rest.slice(0, lo + 1).search(/\s\S*$/);
+      chunk = rest.slice(0, cut > 0 ? cut : lo);
+    }
+    rest = rest.slice(chunk.length).trimStart();
+
+    const h = Math.max(PAD_TOP + (chunk ? measure(chunk) : 0) + PAD_BOTTOM, rest ? 0 : minHeight);
+    doc.roundedRect(x, y, width, h, 4).strokeColor(C.border).lineWidth(0.5).stroke();
+    doc.font('Helvetica-Bold').fontSize(7).fillColor(C.gray)
+      .text(first ? title : `${title} (continuación)`, x + 10, y + 8, { width: textW });
+    if (chunk) doc.font('Helvetica').fontSize(size).fillColor(C.dark).text(chunk, x + 10, y + PAD_TOP, { width: textW });
+    y += h + gap;
+    first = false;
+    if (rest) { doc.addPage(); y = 40; }
+  } while (rest);
+  return y;
 };
 
 const downloadImage = url =>
@@ -422,11 +460,7 @@ const generateIntakeForm = async (res, order, tenant) => {
 
     // ── Problema reportado ──
     if (order.problem_description) {
-      doc.roundedRect(MARGIN, y, INNER, 60, 5).strokeColor(C.border).lineWidth(0.5).stroke();
-      doc.font('Helvetica-Bold').fontSize(7).fillColor(C.gray).text('PROBLEMA REPORTADO POR EL CLIENTE', MARGIN + 10, y + 8);
-      doc.font('Helvetica').fontSize(9).fillColor(C.dark)
-        .text(order.problem_description, MARGIN + 10, y + 20, { width: INNER - 20, height: 35 });
-      y += 72;
+      y = drawTextBox(doc, 'PROBLEMA REPORTADO POR EL CLIENTE', order.problem_description, y, { x: MARGIN, width: INNER, size: 9, gap: 12 });
     }
 
     // ── INVENTARIO DE ESTADO ──────────────────────────────────────
@@ -489,29 +523,15 @@ const generateIntakeForm = async (res, order, tenant) => {
     y += Math.ceil(checkItems.length / 2) * 22 + 10;
 
     // Observaciones de estado (daños, rayones, etc.)
-    doc.roundedRect(MARGIN, y, INNER, 55, 5).strokeColor(C.border).lineWidth(0.5).stroke();
-    doc.font('Helvetica-Bold').fontSize(7).fillColor(C.gray).text('OBSERVACIONES DE ESTADO (rayones, golpes, faltantes)', MARGIN + 10, y + 8);
-    if (checklist.observations) {
-      doc.font('Helvetica').fontSize(8.5).fillColor(C.dark)
-        .text(checklist.observations, MARGIN + 10, y + 22, { width: INNER - 20, height: 30 });
-    }
-    y += 65;
+    y = drawTextBox(doc, 'OBSERVACIONES DE ESTADO (rayones, golpes, faltantes)', checklist.observations, y, { x: MARGIN, width: INNER, gap: 10, minHeight: 55 });
 
     if (checklist.belongings) {
-      doc.roundedRect(MARGIN, y, INNER, 40, 5).strokeColor(C.border).lineWidth(0.5).stroke();
-      doc.font('Helvetica-Bold').fontSize(7).fillColor(C.gray).text('OBJETOS DEJADOS EN EL VEHÍCULO', MARGIN + 10, y + 8);
-      doc.font('Helvetica').fontSize(8.5).fillColor(C.dark)
-        .text(checklist.belongings, MARGIN + 10, y + 20, { width: INNER - 20, height: 18 });
-      y += 50;
+      y = drawTextBox(doc, 'OBJETOS DEJADOS EN EL VEHÍCULO', checklist.belongings, y, { x: MARGIN, width: INNER, gap: 10 });
     }
 
     // ── Notas del taller ──
     if (order.notes) {
-      doc.roundedRect(MARGIN, y, INNER, 45, 5).strokeColor(C.border).lineWidth(0.5).stroke();
-      doc.font('Helvetica-Bold').fontSize(7).fillColor(C.gray).text('NOTAS INTERNAS', MARGIN + 10, y + 8);
-      doc.font('Helvetica').fontSize(8.5).fillColor(C.dark)
-        .text(order.notes, MARGIN + 10, y + 20, { width: INNER - 20, height: 25 });
-      y += 55;
+      y = drawTextBox(doc, 'NOTAS INTERNAS', order.notes, y, { x: MARGIN, width: INNER, gap: 10 });
     }
 
     // ── Constancia electrónica del cliente (acta aceptada con OTP) ──
@@ -563,11 +583,11 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
 
     const statusLabels = {
       recibido: 'RECIBIDO', en_proceso: 'EN PROCESO', en_espera: 'EN ESPERA',
-      listo: 'LISTO', entregado: 'ENTREGADO', cancelado: 'CANCELADO',
+      listo: 'LISTO', por_retirar: 'POR RETIRAR', entregado: 'ENTREGADO', cancelado: 'CANCELADO',
     };
     const statusColors = {
       recibido: C.primary, en_proceso: '#d97706', en_espera: '#f97316',
-      listo: C.green, entregado: C.gray, cancelado: C.red,
+      listo: C.green, por_retirar: '#7c3aed', entregado: C.gray, cancelado: C.red,
     };
 
     let y = await drawHeader(doc, tenant, 'ORDEN DE TRABAJO', statusLabels[order.status] || '', order.order_number);
@@ -631,18 +651,7 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
       ['TRABAJO REALIZADO',  order.work_performed],
     ].filter(([, v]) => v);
 
-    textSections.forEach(([title, text]) => {
-      const h = 50;
-      const textWidth  = INNER - 20;
-      const textHeight = h - 26;
-      const size = fitFontSize(doc, text, textWidth, textHeight);
-      if (y + h > 680) { doc.addPage(); y = 40; }
-      doc.roundedRect(MARGIN, y, INNER, h, 4).strokeColor(C.border).lineWidth(0.4).stroke();
-      doc.font('Helvetica-Bold').fontSize(7).fillColor(C.gray).text(title, MARGIN + 10, y + 8);
-      doc.font('Helvetica').fontSize(size).fillColor(C.dark)
-        .text(text, MARGIN + 10, y + 20, { width: textWidth, height: textHeight, ellipsis: true });
-      y += h + 8;
-    });
+    textSections.forEach(([title, text]) => { y = drawTextBox(doc, title, text, y, { x: MARGIN, width: INNER }); });
 
     // ── Tabla de ítems (repuestos y servicios — la mano de obra se muestra
     //    aparte, en la caja de "Proceso Calidad y Servicio al Cliente") ────
@@ -776,7 +785,7 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
     const qcX    = MARGIN;
     const totX   = MARGIN + boxW + boxGap;
     const totH   = totRows.length * 18 + 24;
-    const qcH    = 24 /* mano de obra */ + 12 /* separador */ + 16 /* subtítulo */ + qcChecklist.length * 14 + 12;
+    const qcH    = 24 /* mano de obra */ + 12 /* separador */ + 16 /* subtítulo */ + qcChecklist.length * 14 + 22;
     const boxH   = Math.max(totH, qcH, 90);
 
     if (y + boxH > 700) { doc.addPage(); y = 40; }
@@ -818,11 +827,7 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
     y += boxH + 16;
 
     // ── Notas ────────────────────────────────────────────────────
-    if (order.notes && y < 660) {
-      doc.font('Helvetica').fontSize(7.5).fillColor(C.gray).text('Observaciones: ', MARGIN, y, { continued: true });
-      doc.font('Helvetica').fontSize(7.5).fillColor(C.dark).text(order.notes, { width: INNER - 100 });
-      y += 20;
-    }
+    if (order.notes) y = drawTextBox(doc, 'OBSERVACIONES', order.notes, y, { x: MARGIN, width: INNER, size: 8, gap: 12 });
 
     // ── Fotos adjuntas (ingreso / entrega) ─────────────────────────
     // Usa photos_in/photos_out del modelo WorkOrder — ya se cargan desde la
@@ -999,7 +1004,7 @@ const generateTechSheetPDF = async (res, order, tenant) => {
 
     const statusLabels = {
       recibido: 'RECIBIDO', en_proceso: 'EN PROCESO', en_espera: 'EN ESPERA',
-      listo: 'LISTO', entregado: 'ENTREGADO', cancelado: 'CANCELADO',
+      listo: 'LISTO', por_retirar: 'POR RETIRAR', entregado: 'ENTREGADO', cancelado: 'CANCELADO',
     };
 
     let y = await drawHeader(doc, tenant, 'HOJA DE TRABAJO', statusLabels[order.status] || '', order.order_number);
@@ -1062,18 +1067,7 @@ const generateTechSheetPDF = async (res, order, tenant) => {
       ['TRABAJO REALIZADO',  order.work_performed],
     ].filter(([, v]) => v);
 
-    textSections.forEach(([title, text]) => {
-      const h = 50;
-      const textWidth  = INNER - 20;
-      const textHeight = h - 26;
-      const size = fitFontSize(doc, text, textWidth, textHeight);
-      if (y + h > 680) { doc.addPage(); y = 40; }
-      doc.roundedRect(MARGIN, y, INNER, h, 4).strokeColor(C.border).lineWidth(0.4).stroke();
-      doc.font('Helvetica-Bold').fontSize(7).fillColor(C.gray).text(title, MARGIN + 10, y + 8);
-      doc.font('Helvetica').fontSize(size).fillColor(C.dark)
-        .text(text, MARGIN + 10, y + 20, { width: textWidth, height: textHeight, ellipsis: true });
-      y += h + 8;
-    });
+    textSections.forEach(([title, text]) => { y = drawTextBox(doc, title, text, y, { x: MARGIN, width: INNER }); });
 
     // ── Ítems a hacer — solo cantidad y descripción, sin ningún valor.
     // Repuestos y mano de obra/servicios en tablas separadas, con una
@@ -1139,11 +1133,7 @@ const generateTechSheetPDF = async (res, order, tenant) => {
     y += qcH + 16;
 
     // ── Notas ────────────────────────────────────────────────────
-    if (order.notes && y < 660) {
-      doc.font('Helvetica').fontSize(7.5).fillColor(C.gray).text('Observaciones: ', MARGIN, y, { continued: true });
-      doc.font('Helvetica').fontSize(7.5).fillColor(C.dark).text(order.notes, { width: INNER - 100 });
-      y += 20;
-    }
+    if (order.notes) y = drawTextBox(doc, 'OBSERVACIONES', order.notes, y, { x: MARGIN, width: INNER, size: 8, gap: 12 });
 
     // ── Fotos adjuntas (ingreso / entrega) ─────────────────────────
     const photosIn  = Array.isArray(order.photos_in)  ? order.photos_in.filter(p => p?.url)  : [];

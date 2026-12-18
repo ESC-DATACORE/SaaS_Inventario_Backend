@@ -20,6 +20,7 @@
 //   - Proyectos vivos (módulo Proyectos): lo reservado en su lista de
 //     materiales y lo que está en la bodega de la obra -- el despacho a la
 //     obra no baja current_stock (ver services/projects/projectStock.service.js).
+const { CLOSED_STATUSES } = require('../../utils/workOrderStatus');
 const { Op } = require('sequelize');
 const { sequelize } = require('../../config/database');
 const { Sale, SaleItem, WorkOrder, WorkOrderItem, Product } = require('../../models');
@@ -111,7 +112,7 @@ async function getInProcessMap(tenantId, productIds, opts = {}) {
         required: true,
         where: {
           tenant_id: tenantId,
-          status: { [Op.notIn]: ['cancelado', 'entregado'] },
+          status: { [Op.notIn]: ['cancelado', ...CLOSED_STATUSES] },
           sale_id: null,
         },
       },

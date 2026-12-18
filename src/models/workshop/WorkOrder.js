@@ -1,5 +1,6 @@
 // backend/src/models/workshop/WorkOrder.js
 const { DataTypes } = require('sequelize');
+const { isClosed } = require('../../utils/workOrderStatus');
 const { sequelize } = require('../../config/database');
 
 const WorkOrder = sequelize.define('WorkOrder', {
@@ -54,9 +55,9 @@ const WorkOrder = sequelize.define('WorkOrder', {
   },
   // Estado del flujo
   status: {
-    type: DataTypes.ENUM('recibido', 'en_proceso', 'en_espera', 'listo', 'entregado', 'cancelado'),
+    type: DataTypes.ENUM('recibido', 'en_proceso', 'en_espera', 'listo', 'por_retirar', 'entregado', 'cancelado'),
     defaultValue: 'recibido',
-    comment: 'recibido → en_proceso → listo → entregado'
+    comment: 'recibido → en_proceso → listo → por_retirar → entregado (utils/workOrderStatus.js)'
   },
   // Datos de ingreso
   mileage_in: {
@@ -235,6 +236,13 @@ const WorkOrder = sequelize.define('WorkOrder', {
     type: DataTypes.DATE,
     allowNull: true
   },
+  // Cierre comercial (factura/remisión generada, o entrega sin documento).
+  // delivered_at es el retiro real del vehículo. NULL en OTs anteriores a
+  // 'por_retirar': se usa delivered_at.
+  closed_at: {
+    type: DataTypes.DATE,
+    allowNull: true
+  },
   // OT espejo de un sistema externo (hoy solo 'impulsa': el taller registra la
   // OT en Impulsa por exigencia de Auteco y Pitbox la factura). Las líneas
   // las manda el sistema externo: no se editan a mano en Pitbox. Ver
@@ -272,6 +280,13 @@ const WorkOrder = sequelize.define('WorkOrder', {
         // Sin mirar order.bay_id: la instancia puede venir cargada con
         // attributes que no lo incluyen.
         if (['entregado', 'cancelado'].includes(order.status)) order.bay_id = null;
+        // Fecha de cierre: al cerrar por primera vez; se borra al reabrir. Entre
+        // 'por_retirar' y 'entregado' se conserva.
+        if (isClosed(order.status) && !isClosed(order.previous('status'))) {
+          if (!order.changed('closed_at')) order.closed_at = new Date();
+        } else if (!isClosed(order.status)) {
+          order.closed_at = null;
+        }
       }
     },
   },

@@ -15,6 +15,7 @@
 // El diseño original lo deja marcado como parametrizable por tenant a
 // futuro (un taller y una tienda de repuestos tienen ciclos de recompra
 // distintos) — pendiente de UI/campo en Tenant, no bloqueante para esta fase.
+const { CLOSED_STATUSES } = require('../utils/workOrderStatus');
 const { Op, fn, col } = require('sequelize');
 
 const DEFAULT_ACTIVE_WINDOW_DAYS = 90; // "activo" si compró/interactuó dentro de esta ventana
@@ -90,7 +91,7 @@ async function processTenantCustomers(tenantId, hasWorkshop, results) {
         const vehicles = await Vehicle.findAll({ where: { tenant_id: tenantId, customer_id: customer.id } });
         for (const vehicle of vehicles) {
           const orders = await WorkOrder.findAll({
-            where: { tenant_id: tenantId, vehicle_id: vehicle.id, status: 'entregado' },
+            where: { tenant_id: tenantId, vehicle_id: vehicle.id, status: { [Op.in]: CLOSED_STATUSES } },
             attributes: ['received_at'],
             order: [['received_at', 'ASC']],
           });

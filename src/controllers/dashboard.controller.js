@@ -1,3 +1,4 @@
+const { CLOSED_STATUSES, FINISHED_STATUSES, CLOSED_SQL } = require('../utils/workOrderStatus');
 const logger = require('../config/logger');
 // backend/src/controllers/dashboard.controller.js
 const { Product, Sale, SaleItem, Purchase, Customer, InventoryMovement, Warehouse, WorkOrder, WorkOrderItem, Vehicle, User, PayableAlert, CustomerAdvanceAlert, Supplier, WorkshopAppointment } = require('../models');
@@ -587,7 +588,7 @@ exports.getWorkshopKPIs = async (req, res) => {
         // OT cerradas con remisión fuera, si están ocultas (utils/remisionVisibility.js)
         where: applyWorkOrderRemisionFilter(req, {
           tenant_id: tenantId,
-          status: { [Op.in]: ['listo', 'entregado'] },
+          status: { [Op.in]: FINISHED_STATUSES },
           completed_at: { [Op.gte]: startOfMonth },
           ...woBranchWhere
         }, 'work_order'),
@@ -606,7 +607,7 @@ exports.getWorkshopKPIs = async (req, res) => {
         // OT cerradas con remisión fuera, si están ocultas (utils/remisionVisibility.js)
         where: applyWorkOrderRemisionFilter(req, {
           tenant_id: tenantId,
-          status: { [Op.in]: ['listo', 'entregado'] },
+          status: { [Op.in]: FINISHED_STATUSES },
           completed_at: { [Op.gte]: startOfMonth },
           ...woBranchWhere
         }, 'work_order'),
@@ -621,8 +622,8 @@ exports.getWorkshopKPIs = async (req, res) => {
     const completedThisMonth = await WorkOrder.count({
       where: {
         tenant_id: tenantId,
-        status: 'entregado',
-        delivered_at: { [Op.gte]: startOfMonth },
+        status: { [Op.in]: CLOSED_STATUSES },
+        [Op.or]: [{ closed_at: { [Op.gte]: startOfMonth } }, { closed_at: null, delivered_at: { [Op.gte]: startOfMonth } }],
         ...woBranchWhere
       }
     });
@@ -638,11 +639,11 @@ exports.getWorkshopKPIs = async (req, res) => {
     const branchWarehouseIds = branchId ? await getBranchWarehouseIds(tenantId, branchId) : null;
     const avgTimeBranchFilter = branchWarehouseIds ? `AND warehouse_id IN (:branchWarehouseIds)` : '';
     const avgTime = await sequelize.query(`
-      SELECT ROUND(AVG(EXTRACT(EPOCH FROM (delivered_at - created_at)) / 86400), 1) as avg_days
+      SELECT ROUND(AVG(EXTRACT(EPOCH FROM (COALESCE(closed_at, delivered_at) - created_at)) / 86400), 1) as avg_days
       FROM "${schema}"."work_orders"
       WHERE tenant_id = :tenantId
-        AND status = 'entregado'
-        AND delivered_at IS NOT NULL
+        AND status IN (${CLOSED_SQL})
+        AND COALESCE(closed_at, delivered_at) IS NOT NULL
         AND created_at >= NOW() - INTERVAL '90 days'
         ${avgTimeBranchFilter}
     `, {
@@ -651,7 +652,7 @@ exports.getWorkshopKPIs = async (req, res) => {
     });
 
     // Costo de mano de obra del mes (real si liquidado, estimado si no) --
-    // usa criterio 'entregado' (no 'listo'), que es un subconjunto un poco
+    // usa OT cerradas (por_retirar/entregado, no 'listo'), que es un subconjunto un poco
     // más estricto que labor_revenue_month de arriba (incluye 'listo').
     const { getLaborCostForPeriod } = require('../services/workshop/laborCost.service');
     const laborCostMonth = await getLaborCostForPeriod({

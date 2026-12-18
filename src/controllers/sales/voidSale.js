@@ -322,7 +322,7 @@ async function voidSaleCore({ sale_id, tenant_id, user_id, branch_id = null, ite
       // (el trabajo entregado se está deshaciendo por completo); en el flujo de
       // revertStatus de OT viene el estado que el administrador eligió, porque
       // ahí la intención es reabrir para editar, no cancelar el trabajo.
-      if (workOrder && !['cancelado', 'entregado'].includes(workOrder.status)) {
+      if (workOrder && !['cancelado', 'por_retirar', 'entregado'].includes(workOrder.status)) {
         const previousStatus = workOrder.status;
         const newNotes = [
           workOrder.notes,

@@ -591,18 +591,18 @@ function availableHours({ from, to, schedule, skipHolidays = true, absences = []
 
 const bogotaToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 
-// Líneas de mano de obra de OT terminadas (listo/entregado) en el periodo.
+// Líneas de mano de obra de OT terminadas (listo/por_retirar/entregado) en el periodo.
 async function laborLines(tenantId, from, to, technicianId = null) {
   return sequelize.query(
     `SELECT i.id, i.work_order_id, w.order_number, w.status,
-            to_char(COALESCE(w.completed_at, w.delivered_at) AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD') AS finished_on,
+            to_char(COALESCE(w.completed_at, w.closed_at, w.delivered_at) AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD') AS finished_on,
             COALESCE(i.technician_id, w.technician_id) AS technician_id,
             i.product_name, i.item_type, i.quantity, i.standard_hours, i.subtotal
        FROM "${schema()}"."work_order_items" i
        JOIN "${schema()}"."work_orders" w ON w.id = i.work_order_id
       WHERE w.tenant_id = :tenantId
-        AND w.status IN ('listo', 'entregado')
-        AND (COALESCE(w.completed_at, w.delivered_at) AT TIME ZONE 'America/Bogota')::date BETWEEN :from AND :to
+        AND w.status IN ('listo', 'por_retirar', 'entregado')
+        AND (COALESCE(w.completed_at, w.closed_at, w.delivered_at) AT TIME ZONE 'America/Bogota')::date BETWEEN :from AND :to
         AND i.approval_status <> 'rechazado'
         AND (i.item_type = 'mano_obra' OR i.standard_hours > 0)
         ${technicianId ? 'AND COALESCE(i.technician_id, w.technician_id) = :technicianId' : ''}

@@ -3127,6 +3127,7 @@ const billPending = async (req, res) => {
       saleIds: req.body?.sale_ids,
       notes: req.body?.notes,
       creditDays: req.body?.credit_days,
+      vehiclePickedUp: req.body?.vehicle_picked_up === true,
     });
     await audit({
       tenant_id: req.tenant_id, user_id: userId, action: 'BILL_PENDING_CONSOLIDATED_INVOICE',

@@ -29,7 +29,7 @@ const { isRemisionHidingEnabled } = require('../../utils/remisionVisibility');
 const { billingCustomerId, billedToWhere } = require('../workshop/workOrderBilling');
 
 const { httpError } = invoicing;
-const OT_BILLABLE_STATUSES = ['listo', 'entregado'];
+const OT_BILLABLE_STATUSES = ['listo', 'por_retirar', 'entregado'];
 // OT todavía en trabajo: no se pueden facturar aún, pero el aviso las muestra
 // para que el usuario decida esperar y facturarlas juntas.
 const OT_OPEN_STATUSES = ['recibido', 'en_proceso', 'en_espera'];
@@ -259,7 +259,7 @@ async function listCustomersWithPending({ tenantId }) {
 }
 
 // ── Facturar varias OT y/o remisiones en una sola factura ────────────────
-async function billPending({ tenantId, user, branchId = null, workOrderIds = [], saleIds = [], notes, creditDays }) {
+async function billPending({ tenantId, user, branchId = null, workOrderIds = [], saleIds = [], notes, creditDays, vehiclePickedUp = false }) {
   const orderIds = [...new Set(workOrderIds || [])];
   const remisionIds = [...new Set(saleIds || [])];
   if (orderIds.length + remisionIds.length < 2) {
@@ -312,7 +312,7 @@ async function billPending({ tenantId, user, branchId = null, workOrderIds = [],
       params: { id: o.id },
       user,
       branch_id: branchId,
-      body: { document_type: 'remision', ...(creditDays != null ? { credit_days: creditDays } : {}) },
+      body: { document_type: 'remision', vehicle_picked_up: vehiclePickedUp, ...(creditDays != null ? { credit_days: creditDays } : {}) },
     });
     if (result.status !== 201) {
       const createdText = created.length

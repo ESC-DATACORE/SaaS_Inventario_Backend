@@ -4,7 +4,7 @@
 const { DataTypes } = require('sequelize');
 const { sequelize } = require('../../config/database');
 
-const BAY_KINDS = ['bahia', 'elevador', 'lavado', 'alineacion', 'otro'];
+const BAY_KINDS = ['bahia', 'elevador', 'lavado', 'alineacion', 'espera', 'otro'];
 
 const WorkshopBay = sequelize.define('WorkshopBay', {
   id: {

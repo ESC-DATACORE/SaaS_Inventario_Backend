@@ -8,6 +8,7 @@
 // Lo que sale al portal público (sticker QR) pasa por publicView(), que
 // quita todo dato personal (propietarios, solicitantes, técnicos con
 // apellido, valores).
+const { isClosed } = require('../../utils/workOrderStatus');
 const { Op } = require('sequelize');
 const {
   Vehicle, Customer, WorkOrder, WorkOrderItem, User, Sale, WorkshopAppointment,
@@ -193,7 +194,7 @@ function buildOdometer(vehicle, src) {
 
 // ── Línea de tiempo ───────────────────────────────────────────────────
 
-const OT_LABEL = { recibido: 'Recibida', en_proceso: 'En proceso', en_espera: 'En espera', listo: 'Lista', entregado: 'Entregada', cancelado: 'Cancelada' };
+const OT_LABEL = { recibido: 'Recibida', en_proceso: 'En proceso', en_espera: 'En espera', listo: 'Lista', por_retirar: 'Por retirar', entregado: 'Entregada', cancelado: 'Cancelada' };
 const CONCEPT_LABEL = { aprobado: 'Aprobado', aprobado_observaciones: 'Aprobado con observaciones', no_recomendado: 'No recomendado' };
 const APPT_LABEL = { pendiente: 'Pendiente', confirmada: 'Confirmada', cancelada: 'Cancelada', no_asistio: 'No asistió', completada: 'Completada' };
 
@@ -330,7 +331,7 @@ function docState(expiry) {
 
 function buildSummary(vehicle, src, odometer) {
   const valid = src.orders.filter((o) => o.status !== 'cancelado');
-  const delivered = valid.filter((o) => o.status === 'entregado');
+  const delivered = valid.filter((o) => isClosed(o.status));
   const spent = delivered.reduce((s, o) => s + (Number(o.total_amount) || 0), 0);
   const dates = valid.map((o) => new Date(o.received_at)).sort((a, b) => a - b);
   const last = dates[dates.length - 1] || null;
@@ -339,7 +340,7 @@ function buildSummary(vehicle, src, odometer) {
   const currentOwner = src.owners.find((o) => !o.ended_at) || null;
   return {
     visits: valid.length,
-    open_orders: valid.filter((o) => !['entregado', 'cancelado'].includes(o.status)).length,
+    open_orders: valid.filter((o) => !isClosed(o.status) && o.status !== 'cancelado').length,
     total_spent: Math.round(spent),
     avg_ticket: delivered.length ? Math.round(spent / delivered.length) : 0,
     first_visit: dates[0] || null,

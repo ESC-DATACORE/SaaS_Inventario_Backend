@@ -1,3 +1,4 @@
+const { CLOSED_STATUSES } = require('../../utils/workOrderStatus');
 const { Op } = require('sequelize');
 const { sequelize } = require('../../config/database');
 const { getCurrentSchema, runWithTenantSchema } = require('../../config/tenantContext');
@@ -1203,7 +1204,7 @@ const getProductInProcess = async (req, res) => {
         required: true,
         where: {
           tenant_id: tenantId,
-          status: { [Op.notIn]: ['cancelado', 'entregado'] },
+          status: { [Op.notIn]: ['cancelado', ...CLOSED_STATUSES] },
           sale_id: null,
         },
         attributes: ['id', 'order_number', 'status', 'created_at'],

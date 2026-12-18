@@ -17,7 +17,28 @@
 // a la vista de cualquiera en el taller.
 const { Op } = require('sequelize');
 
-const ACTIVE_STATUSES = ['recibido', 'en_proceso', 'en_espera', 'listo'];
+const { IN_PROGRESS_STATUSES, IN_SHOP_STATUSES } = require('../../utils/workOrderStatus');
+
+// OT con el vehículo dentro del taller. Incluye 'por_retirar': ya facturada,
+// pero ocupa espacio hasta que el cliente la retire.
+const ACTIVE_STATUSES = IN_SHOP_STATUSES;
+
+// A qué corresponde cada vehículo que ocupa espacio: trabajo activo,
+// terminado sin facturar, o facturado que el propietario no ha retirado.
+const occupancyGroup = (status) => {
+  if (status === 'por_retirar') return 'awaiting_pickup';
+  return IN_PROGRESS_STATUSES.includes(status) ? 'working' : 'finished';
+};
+
+function buildOccupancy(bays, unassigned) {
+  const empty = () => ({ working: 0, finished: 0, awaiting_pickup: 0 });
+  const inBays = empty();
+  const withoutBay = empty();
+  for (const b of bays) if (b.order) inBays[occupancyGroup(b.order.status)] += 1;
+  for (const c of unassigned) withoutBay[occupancyGroup(c.status)] += 1;
+  const occupied = inBays.working + inBays.finished + inBays.awaiting_pickup;
+  return { total_bays: bays.length, occupied, free: bays.length - occupied, ...inBays, without_bay: withoutBay };
+}
 
 // ── Datos del tablero ────────────────────────────────────────────────────────
 
@@ -36,7 +57,8 @@ function toCard(o) {
     id: o.id,
     order_number: o.order_number,
     status: o.status,
-    status_since: o.status_changed_at || o.received_at || o.created_at,
+    // Por retirar: desde que se facturó (días de bodegaje).
+    status_since: (o.status === 'por_retirar' && o.closed_at) || o.status_changed_at || o.received_at || o.created_at,
     received_at: o.received_at,
     promised_at: o.promised_at,
     plate: v?.plate || null,
@@ -70,7 +92,7 @@ async function buildBoard(tenantId, branchId) {
 
   const orders = or.length ? await WorkOrder.findAll({
     where: { tenant_id: tenantId, status: { [Op.in]: ACTIVE_STATUSES }, [Op.or]: or },
-    attributes: ['id', 'order_number', 'status', 'status_changed_at', 'received_at', 'created_at', 'promised_at', 'bay_id', 'technician_id'],
+    attributes: ['id', 'order_number', 'status', 'status_changed_at', 'closed_at', 'received_at', 'created_at', 'promised_at', 'bay_id', 'technician_id'],
     include: [
       { model: Vehicle, as: 'vehicle', attributes: ['plate', 'brand', 'model', 'year', 'color'] },
       { model: User, as: 'technician', attributes: ['first_name', 'last_name'] },
@@ -91,11 +113,15 @@ async function buildBoard(tenantId, branchId) {
   const counts = Object.fromEntries(ACTIVE_STATUSES.map((s) => [s, 0]));
   for (const c of cards) counts[c.status] += 1;
 
+  const boardBays = bays.map((b) => ({ id: b.id, name: b.name, kind: b.kind, order: byBay.get(b.id) || null }));
+  const unassigned = cards.filter((c) => !placed.has(c.id));
+
   return {
     branch: { id: branch.id, name: branch.name, code: branch.code },
     server_time: new Date().toISOString(),
-    bays: bays.map((b) => ({ id: b.id, name: b.name, kind: b.kind, order: byBay.get(b.id) || null })),
-    unassigned: cards.filter((c) => !placed.has(c.id)),
+    bays: boardBays,
+    unassigned,
+    occupancy: buildOccupancy(boardBays, unassigned),
     counts,
     total_active: cards.length,
   };
@@ -259,6 +285,7 @@ function registerBoardHooks() {
 
 module.exports = {
   ACTIVE_STATUSES,
+  buildOccupancy,
   buildBoard,
   assertBayAssignable,
   resolveDisplayToken,

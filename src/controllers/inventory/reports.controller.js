@@ -1,3 +1,4 @@
+const { CLOSED_SQL } = require('../../utils/workOrderStatus');
 const { sequelize } = require('../../config/database');
 const { QueryTypes } = require('sequelize');
 const { resolveBranchFilter } = require('../../utils/branchFilter');
@@ -271,11 +272,11 @@ exports.getProfitReport = async (req, res) => {
     let woDateFilter;
     if (from_date && to_date) {
       dateFilter = `COALESCE(s.sale_date, s.created_at) BETWEEN :fromDate AND :toDate`;
-      woDateFilter = `COALESCE(wo.delivered_at, wo.created_at) BETWEEN :fromDate AND :toDate`;
+      woDateFilter = `COALESCE(wo.closed_at, wo.delivered_at, wo.created_at) BETWEEN :fromDate AND :toDate`;
     } else {
       const monthsToUse = safeMonths(months || 3);
       dateFilter = `COALESCE(s.sale_date, s.created_at) >= NOW() - INTERVAL '${monthsToUse} months'`;
-      woDateFilter = `COALESCE(wo.delivered_at, wo.created_at) >= NOW() - INTERVAL '${monthsToUse} months'`;
+      woDateFilter = `COALESCE(wo.closed_at, wo.delivered_at, wo.created_at) >= NOW() - INTERVAL '${monthsToUse} months'`;
     }
 
     // sales.branch_id ya existe (Fase 1/2), a diferencia de inventory_movements
@@ -412,7 +413,7 @@ exports.getProfitReport = async (req, res) => {
       INNER JOIN "${schema}"."work_order_items" woi ON woi.work_order_id = wo.id
       WHERE wo.tenant_id = :tenantId
         AND woi.item_type IN ('servicio', 'mano_obra')
-        AND wo.status = 'entregado'
+        AND wo.status IN (${CLOSED_SQL})
         AND ${woDateFilter}
         ${woBranchFilter}
         AND ${workOrderRemisionSqlCondition(req, 'wo')}

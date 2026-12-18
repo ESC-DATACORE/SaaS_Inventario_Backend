@@ -488,7 +488,7 @@ async function autoInvoice(doc, order, { tenantId, userId }) {
   const fresh = await WorkOrder.findOne({ where: { id: order.id, tenant_id: tenantId } });
   if (!fresh || fresh.sale_id || !(Number(fresh.total_amount) > 0)) return;
   try {
-    if (!['listo', 'entregado'].includes(fresh.status)) await fresh.update({ status: 'listo', completed_at: fresh.completed_at || new Date() });
+    if (!['listo', 'por_retirar', 'entregado'].includes(fresh.status)) await fresh.update({ status: 'listo', completed_at: fresh.completed_at || new Date() });
     const { generateSaleCore } = require('../../controllers/workshop/workOrders.controller');
     const { status, body } = await generateSaleCore({
       user: { tenant_id: tenantId, id: userId },

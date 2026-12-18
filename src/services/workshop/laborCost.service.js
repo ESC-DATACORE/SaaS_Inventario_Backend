@@ -14,6 +14,7 @@
 // Usado por: reports.controller.js#getProfitReport, dashboard.controller.js,
 // workOrders.controller.js#getReport y el reporte de rentabilidad consolidado.
 
+const { CLOSED_SQL } = require('../../utils/workOrderStatus');
 const { sequelize } = require('../../config/database');
 const { QueryTypes } = require('sequelize');
 const { getCurrentSchema } = require('../../config/tenantContext');
@@ -87,7 +88,7 @@ async function getLaborCostForPeriod({ tenantId, branchWarehouseId = null, dateF
   const schema = getCurrentSchema() || 'public';
 
   const dateFilter = dateFrom && dateTo
-    ? `COALESCE(wo.delivered_at, wo.created_at) BETWEEN :dateFrom AND :dateTo`
+    ? `COALESCE(wo.closed_at, wo.delivered_at, wo.created_at) BETWEEN :dateFrom AND :dateTo`
     : `1=1`;
   const branchFilter = branchWarehouseId ? `AND wo.warehouse_id = :branchWarehouseId` : '';
 
@@ -100,7 +101,7 @@ async function getLaborCostForPeriod({ tenantId, branchWarehouseId = null, dateF
         INNER JOIN "${schema}"."work_order_items" woi ON woi.work_order_id = wo.id
         WHERE wo.tenant_id = :tenantId
           AND woi.item_type IN ('servicio', 'mano_obra')
-          AND wo.status = 'entregado'
+          AND wo.status IN (${CLOSED_SQL})
           AND ${dateFilter}
           ${branchFilter}
           AND ${workOrderFilter}

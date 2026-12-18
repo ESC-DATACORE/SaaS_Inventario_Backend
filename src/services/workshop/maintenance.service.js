@@ -13,6 +13,7 @@
 //    estimación del km de hoy según el ritmo de uso del vehículo
 //    (estimateUsage), si hay lecturas suficientes.
 
+const { isClosed } = require('../../utils/workOrderStatus');
 const { Op } = require('sequelize');
 const { MaintenanceType, VehicleMaintenanceRecord, Vehicle, WorkOrder, WorkOrderItem } = require('../../models');
 const { meterUnitOf } = require('../../constants/vehicleTypes');
@@ -77,9 +78,9 @@ function daysUntil(dateOnly) {
 async function generateRecordsForDeliveredOrder(orderId, tenant_id) {
   const order = await WorkOrder.findOne({
     where: { id: orderId, tenant_id },
-    attributes: ['id', 'tenant_id', 'vehicle_id', 'status', 'mileage_in', 'mileage_out', 'delivered_at'],
+    attributes: ['id', 'tenant_id', 'vehicle_id', 'status', 'mileage_in', 'mileage_out', 'delivered_at', 'closed_at'],
   });
-  if (!order || order.status !== 'entregado' || !order.vehicle_id) return 0;
+  if (!order || !isClosed(order.status) || !order.vehicle_id) return 0;
 
   const vehicle = await Vehicle.findOne({
     where: { id: order.vehicle_id, tenant_id },
@@ -105,7 +106,7 @@ async function generateRecordsForDeliveredOrder(orderId, tenant_id) {
   const matched = types.filter(t => doneNames.some(n => itemMatchesType(n, t.match_keywords)));
   if (matched.length === 0) return 0;
 
-  const performed_at = toDateOnly(order.delivered_at || new Date());
+  const performed_at = toDateOnly(order.closed_at || order.delivered_at || new Date());
   const mileage = order.mileage_out || order.mileage_in || null;
 
   await VehicleMaintenanceRecord.bulkCreate(matched.map(t => ({

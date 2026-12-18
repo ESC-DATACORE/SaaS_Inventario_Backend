@@ -1,8 +1,9 @@
 // backend/src/controllers/workshop/vehicles.controller.js
+const { CLOSED_STATUSES } = require('../../utils/workOrderStatus');
 const crypto = require('crypto');
 const logger = require('../../config/logger');
 const { Vehicle, Customer, WorkOrder, WorkOrderItem, User, Sale, Tenant, VehicleReminderLog, VehicleOwner, Warehouse, Branch } = require('../../models');
-const { Op } = require('sequelize');
+const { Op, fn, col } = require('sequelize');
 const { searchMatch } = require('../../utils/searchText');
 const { runWithTenantSchema } = require('../../config/tenantContext');
 const { resolveRecordSchemaByToken } = require('../../utils/publicTokenResolver');
@@ -524,13 +525,13 @@ async function getPublicVehiclePortalBody(vehicleId, res) {
     const [maintenance, orders, tenant] = await Promise.all([
       resolveVehicleMaintenance(vehicle),
       WorkOrder.findAll({
-        where: { vehicle_id: vehicle.id, tenant_id: vehicle.tenant_id, status: 'entregado' },
-        attributes: ['id', 'order_number', 'received_at', 'delivered_at', 'mileage_in', 'mileage_out', 'work_performed'],
+        where: { vehicle_id: vehicle.id, tenant_id: vehicle.tenant_id, status: { [Op.in]: CLOSED_STATUSES } },
+        attributes: ['id', 'order_number', 'received_at', 'delivered_at', 'closed_at', 'mileage_in', 'mileage_out', 'work_performed'],
         include: [
           { model: WorkOrderItem, as: 'items', attributes: ['item_type', 'product_name', 'quantity', 'approval_status'] },
           { model: User, as: 'technician', attributes: ['first_name'] },
         ],
-        order: [['delivered_at', 'DESC']],
+        order: [[fn('COALESCE', col('WorkOrder.closed_at'), col('WorkOrder.delivered_at')), 'DESC']],
         limit: 50,
       }),
       Tenant.findByPk(vehicle.tenant_id, {
@@ -577,7 +578,7 @@ async function getPublicVehiclePortalBody(vehicleId, res) {
         })),
         history: orders.map(o => ({
           order_number: o.order_number,
-          date: o.delivered_at || o.received_at,
+          date: o.closed_at || o.delivered_at || o.received_at,
           mileage: o.mileage_out || o.mileage_in || null,
           work_performed: o.work_performed,
           technician: o.technician?.first_name || null,

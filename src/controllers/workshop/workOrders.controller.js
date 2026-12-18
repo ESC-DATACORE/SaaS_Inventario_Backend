@@ -27,6 +27,7 @@ const { resolveSelectedBankAccountId } = require('../../services/accounting/bank
 const { resolvePaymentSession } = require('../../services/finance/cashSession.service');
 const woPayments = require('../../services/workshop/workOrderPayments.service');
 const { normalizePlate, cleanPlate, findVehicleByPlate } = require('../../services/workshop/vehiclePlate.service');
+const { ALL_STATUSES, FINISHED_STATUSES, LOCKED_STATUSES, isClosed } = require('../../utils/workOrderStatus');
 const { isBlockedByAccountOwnership } = require('../../middleware/checkAccountOwnership');
 const { deliverWhatsApp, waResponse, FALLBACK } = require('../../services/whatsappDelivery');
 const { buildWaLink } = require('../../services/whatsappService');
@@ -89,7 +90,7 @@ const WO_SAFE_ATTRS = [
   'diagnosis','work_performed','photos_in','photos_out','received_at',
   'promised_at','completed_at','delivered_at','subtotal','tax_amount',
   'discount_type','discount_value','discount_amount','total_amount','paid_amount','payment_status','sale_id','notes','internal_notes',
-  'created_by','created_at','updated_at','share_token','bay_id','status_changed_at',
+  'created_by','created_at','updated_at','share_token','bay_id','status_changed_at','closed_at',
   'driver_customer_id',
   'external_source','external_id','external_status','external_synced_at',
 ];
@@ -917,7 +918,7 @@ const update = async (req, res) => {
   try {
     const order = await WorkOrder.findOne({ where: { id: req.params.id, tenant_id: req.user.tenant_id } });
     if (!order) return res.status(404).json({ success: false, message: 'Orden no encontrada' });
-    if (['listo', 'entregado', 'cancelado'].includes(order.status))
+    if (LOCKED_STATUSES.includes(order.status))
       return res.status(400).json({ success: false, message: 'No se puede editar una OT bloqueada — un administrador debe reversar el estado primero' });
 
     const {
@@ -1032,8 +1033,7 @@ const changeStatus = async (req, res) => {
   const transaction = await sequelize.transaction();
   try {
     const { status, mileage_out } = req.body;
-    const validStatuses = ['recibido', 'en_proceso', 'en_espera', 'listo', 'entregado', 'cancelado'];
-    if (!validStatuses.includes(status)) {
+    if (!ALL_STATUSES.includes(status)) {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'Estado inválido' });
     }
@@ -1047,7 +1047,20 @@ const changeStatus = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Orden no encontrada' });
     }
 
-    if (['entregado', 'cancelado'].includes(order.status)) {
+    // 'por_retirar' (vehículo facturado que sigue en el taller): se llega al
+    // generar el documento, o desde 'entregado' si se marcó la entrega por
+    // error. De ahí solo se pasa a 'entregado'.
+    const undoDelivery = order.status === 'entregado' && status === 'por_retirar';
+    if (status === 'por_retirar' && !order.sale_id) {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: 'La OT pasa a "Por retirar" al generar la factura o remisión' });
+    }
+    if (order.status === 'por_retirar' && status !== 'entregado') {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: 'La OT ya tiene documento generado: solo puede pasar a "Entregado", o un administrador debe reversarla primero.' });
+    }
+
+    if (['entregado', 'cancelado'].includes(order.status) && !undoDelivery) {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: `La OT ya está ${order.status} y no puede cambiar de estado` });
     }
@@ -1062,6 +1075,11 @@ const changeStatus = async (req, res) => {
 
     const updates = { status };
     if (status === 'listo')     updates.completed_at = new Date();
+    if (undoDelivery) {
+      updates.delivered_at = null;
+      // OT anterior a closed_at: su fecha de cierre era delivered_at.
+      if (!order.closed_at) updates.closed_at = order.delivered_at;
+    }
     if (status === 'entregado') {
       updates.delivered_at  = new Date();
       // Registrar km de salida si se proporciona
@@ -1186,7 +1204,7 @@ const changeStatus = async (req, res) => {
 
 // ── REVERT STATUS (solo administrador) ──────────────────────────────────────
 //
-// Reversa una OT bloqueada ('listo' o 'entregado') para poder volver a
+// Reversa una OT bloqueada ('listo', 'por_retirar' o 'entregado') para poder volver a
 // editarla. Si tiene un documento generado (remisión/factura):
 //   - remisión, o factura nunca enviada/rechazada por DIAN -> se anula
 //     directamente (mismo mecanismo que sales.controller.js#cancel: reversa
@@ -1221,7 +1239,7 @@ const revertStatus = async (req, res) => {
     });
     if (!order) return res.status(404).json({ success: false, message: 'Orden no encontrada' });
 
-    if (!['listo', 'entregado'].includes(order.status)) {
+    if (!FINISHED_STATUSES.includes(order.status)) {
       return res.status(400).json({ success: false, message: 'Esta OT no está bloqueada — no hay nada que reversar' });
     }
 
@@ -1373,7 +1391,7 @@ const revertStatus = async (req, res) => {
 
     // Si estaba entregada, sus mantenimientos registrados dejan de ser
     // ciertos -- se regeneran al volver a entregarla.
-    if (previousStatus === 'entregado') {
+    if (isClosed(previousStatus)) {
       try {
         await maintenanceService.removeRecordsForOrder(order.id, tenant_id);
       } catch (err) {
@@ -1570,7 +1588,7 @@ const addItem = async (req, res) => {
       await transaction.rollback();
       return res.status(404).json({ success: false, message: 'Orden no encontrada' });
     }
-    if (['listo', 'entregado', 'cancelado'].includes(order.status)) {
+    if (LOCKED_STATUSES.includes(order.status)) {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'No se pueden agregar ítems a una OT bloqueada' });
     }
@@ -1695,7 +1713,7 @@ const removeItem = async (req, res) => {
 
     const order = await WorkOrder.findOne({ where: { id: req.params.id, tenant_id }, transaction });
     if (!order) { await transaction.rollback(); return res.status(404).json({ success: false, message: 'Orden no encontrada' }); }
-    if (['listo', 'entregado', 'cancelado'].includes(order.status)) {
+    if (LOCKED_STATUSES.includes(order.status)) {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'No se pueden eliminar ítems de una OT bloqueada' });
     }
@@ -1755,7 +1773,7 @@ const addCombo = async (req, res) => {
       await transaction.rollback();
       return res.status(404).json({ success: false, message: 'Orden no encontrada' });
     }
-    if (['listo', 'entregado', 'cancelado'].includes(order.status)) {
+    if (LOCKED_STATUSES.includes(order.status)) {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'No se pueden agregar ítems a una OT bloqueada' });
     }
@@ -1882,7 +1900,7 @@ const removeCombo = async (req, res) => {
     const tenant_id = req.user.tenant_id;
     const order = await WorkOrder.findOne({ where: { id: req.params.id, tenant_id }, transaction });
     if (!order) { await transaction.rollback(); return res.status(404).json({ success: false, message: 'Orden no encontrada' }); }
-    if (['listo', 'entregado', 'cancelado'].includes(order.status)) {
+    if (LOCKED_STATUSES.includes(order.status)) {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'No se pueden eliminar ítems de una OT bloqueada' });
     }
@@ -1924,7 +1942,7 @@ const updateItem = async (req, res) => {
 
     const order = await WorkOrder.findOne({ where: { id: req.params.id, tenant_id }, transaction });
     if (!order) { await transaction.rollback(); return res.status(404).json({ success: false, message: 'Orden no encontrada' }); }
-    if (['listo', 'entregado', 'cancelado'].includes(order.status)) {
+    if (LOCKED_STATUSES.includes(order.status)) {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'No se pueden editar ítems de una OT bloqueada' });
     }
@@ -2087,7 +2105,7 @@ const addDiagnosisMark = async (req, res) => {
     const tenant_id = req.user.tenant_id;
     const order = await WorkOrder.findOne({ where: { id: req.params.id, tenant_id } });
     if (!order) return res.status(404).json({ success: false, message: 'Orden no encontrada' });
-    if (['listo', 'entregado', 'cancelado'].includes(order.status)) {
+    if (LOCKED_STATUSES.includes(order.status)) {
       return res.status(400).json({ success: false, message: 'No se pueden agregar marcas a una OT bloqueada' });
     }
 
@@ -2135,7 +2153,7 @@ const updateDiagnosisMark = async (req, res) => {
     const tenant_id = req.user.tenant_id;
     const order = await WorkOrder.findOne({ where: { id: req.params.id, tenant_id }, attributes: ['id', 'status'] });
     if (!order) return res.status(404).json({ success: false, message: 'Orden no encontrada' });
-    if (['listo', 'entregado', 'cancelado'].includes(order.status)) {
+    if (LOCKED_STATUSES.includes(order.status)) {
       return res.status(400).json({ success: false, message: 'No se pueden editar marcas de una OT bloqueada' });
     }
 
@@ -2171,7 +2189,7 @@ const removeDiagnosisMark = async (req, res) => {
     const tenant_id = req.user.tenant_id;
     const order = await WorkOrder.findOne({ where: { id: req.params.id, tenant_id }, attributes: ['id', 'status'] });
     if (!order) return res.status(404).json({ success: false, message: 'Orden no encontrada' });
-    if (['listo', 'entregado', 'cancelado'].includes(order.status)) {
+    if (LOCKED_STATUSES.includes(order.status)) {
       return res.status(400).json({ success: false, message: 'No se pueden eliminar marcas de una OT bloqueada' });
     }
 
@@ -2204,7 +2222,7 @@ const generateItemsFromMarks = async (req, res) => {
     const tenant_id = req.user.tenant_id;
     const order = await WorkOrder.findOne({ where: { id: req.params.id, tenant_id }, transaction });
     if (!order) { await transaction.rollback(); return res.status(404).json({ success: false, message: 'Orden no encontrada' }); }
-    if (['listo', 'entregado', 'cancelado'].includes(order.status)) {
+    if (LOCKED_STATUSES.includes(order.status)) {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'No se pueden generar ítems en una OT bloqueada' });
     }
@@ -2890,7 +2908,7 @@ async function generateSaleCore(req) {
 
     if (!order) { await transaction.rollback(); return reply(404, { success: false, message: 'Orden no encontrada' }); }
     if (order.sale_id) { await transaction.rollback(); return reply(400, { success: false, message: 'Esta OT ya tiene un documento generado' }); }
-    if (!['listo', 'entregado'].includes(order.status)) {
+    if (!FINISHED_STATUSES.includes(order.status)) {
       await transaction.rollback();
       return reply(400, { success: false, message: 'La OT debe estar en estado "listo" para generar el documento' });
     }
@@ -3011,7 +3029,7 @@ async function generateSaleCore(req) {
       aiu = aiuService.resolveAiu(req.body, tenantTaxConfig);
     } catch (aiuErr) {
       await transaction.rollback();
-      return res.status(aiuErr.statusCode || 400).json({ success: false, message: aiuErr.message });
+      return reply(aiuErr.statusCode || 400, { success: false, message: aiuErr.message });
     }
     if (aiu) {
       if (saleDiscount > 0) {
@@ -3243,9 +3261,17 @@ async function generateSaleCore(req) {
       transaction,
     });
 
-    // Vincular y cerrar OT
+    // Vincular y cerrar OT. El documento no implica que el cliente se llevó el
+    // vehículo: queda 'por_retirar' (sigue ocupando espacio en el taller) salvo
+    // que se indique vehicle_picked_up, que ya se hubiera entregado o que la OT
+    // no tenga vehículo.
+    const now = new Date();
+    const alreadyDelivered = order.status === 'entregado';
+    const pickedUp = alreadyDelivered || !order.vehicle_id || req.body.vehicle_picked_up === true;
     await order.update({
-      sale_id: sale.id, status: 'entregado', delivered_at: new Date(), payment_history: updatedWoHistory,
+      sale_id: sale.id, status: pickedUp ? 'entregado' : 'por_retirar', closed_at: now,
+      delivered_at: pickedUp ? ((alreadyDelivered && order.delivered_at) || now) : null,
+      payment_history: updatedWoHistory,
       // Sin lo que pasó a anticipo (excedente): así, si la OT se reversa, su saldo vuelve a ser real.
       paid_amount: woPayments.round2(updatedWoHistory.reduce((sum, p) => sum + woPayments.transferableAmount(p), 0)),
     }, { transaction });
@@ -3291,7 +3317,7 @@ async function generateSaleCore(req) {
     return reply(201, {
       success: true,
       message: document_type === 'factura' ? 'Factura generada; se está enviando a la DIAN' : 'Remisión generada exitosamente',
-      data: { sale_id: sale.id, sale_number: sale.sale_number, total_amount: sale.total_amount },
+      data: { sale_id: sale.id, sale_number: sale.sale_number, total_amount: sale.total_amount, work_order_status: order.status },
     });
   } catch (error) {
     if (!transaction.finished) await transaction.rollback();
@@ -3465,7 +3491,7 @@ const productivity = async (req, res) => {
 
       const entry = map[techId];
       entry.total_orders += 1;
-      if (o.status === 'entregado') entry.completed_orders += 1;
+      if (isClosed(o.status)) entry.completed_orders += 1;
       if (['en_proceso', 'en_espera', 'listo'].includes(o.status)) entry.in_progress_orders += 1;
 
       for (const item of (o.items || [])) {
@@ -3907,8 +3933,10 @@ const getReport = async (req, res) => {
 
       const customerName = o.customer ? (o.customer.business_name || `${o.customer.first_name} ${o.customer.last_name}`) : 'Sin cliente';
       const techName     = o.technician ? `${o.technician.first_name} ${o.technician.last_name}` : 'Sin asignar';
-      const resolutionDays = o.delivered_at && o.created_at
-        ? Math.round((new Date(o.delivered_at) - new Date(o.created_at)) / 86400000)
+      // Hasta el cierre, no hasta el retiro: el bodegaje no es tiempo de taller.
+      const closedAt = isClosed(o.status) ? (o.closed_at || o.delivered_at) : null;
+      const resolutionDays = closedAt && o.created_at
+        ? Math.round((new Date(closedAt) - new Date(o.created_at)) / 86400000)
         : null;
 
       return {
@@ -3936,9 +3964,10 @@ const getReport = async (req, res) => {
     // Totales
     const summary = {
       total_orders:       rows.length,
-      completed:          rows.filter(r => r.status === 'entregado').length,
+      completed:          rows.filter(r => isClosed(r.status)).length,
       cancelled:          rows.filter(r => r.status === 'cancelado').length,
-      in_progress:        rows.filter(r => !['entregado','cancelado'].includes(r.status)).length,
+      in_progress:        rows.filter(r => !isClosed(r.status) && r.status !== 'cancelado').length,
+      awaiting_pickup:    rows.filter(r => r.status === 'por_retirar').length,
       total_labor:        rows.reduce((s, r) => s + r.labor_total, 0),
       total_parts:        rows.reduce((s, r) => s + r.parts_total, 0),
       total_revenue:      rows.reduce((s, r) => s + r.total_amount, 0),
