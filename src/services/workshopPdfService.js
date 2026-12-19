@@ -14,6 +14,12 @@ const COP = n =>
 const fmtDate = d =>
   d ? fmtCoDate(d, { day: '2-digit', month: '2-digit', year: 'numeric' }) : '—';
 
+// Tipo de orden (si la empresa los usa): va en el subtítulo del encabezado.
+const withOrderType = (subtitle, order) =>
+  (order.order_type?.name ? [subtitle, `Tipo: ${order.order_type.name}`].filter(Boolean).join(' · ') : subtitle);
+// Firma del cliente: la decide el tipo de orden; sin tipo, se muestra (como siempre).
+const customerSignsPdf = (order) => order.order_type?.show_customer_signature !== false;
+
 const fmtDateTime = d =>
   d ? fmtCoDateTime(d, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
 
@@ -396,7 +402,7 @@ const generateIntakeForm = async (res, order, tenant) => {
     const PAGE_W = doc.page.width;
     const INNER  = PAGE_W - MARGIN * 2;
 
-    let y = await drawHeader(doc, tenant, 'ORDEN DE INGRESO', 'Recepción de vehículo', order.order_number);
+    let y = await drawHeader(doc, tenant, 'ORDEN DE INGRESO', withOrderType('Recepción de vehículo', order), order.order_number);
 
     // ── Sección vehículo + cliente ──
     const half = (INNER - 12) / 2;
@@ -550,10 +556,11 @@ const generateIntakeForm = async (res, order, tenant) => {
     // ── Firmas ──
     if (y + 60 > doc.page.height - 50) { doc.addPage(); y = MARGIN; }
     y = Math.max(y + 20, doc.page.height - 120);
-    const sigW  = (INNER - 40) / 3;
-    const sigLabels = consent
-      ? ['Cliente: aceptación electrónica', 'Firma del técnico', 'Firma del administrador']
-      : ['Firma del cliente', 'Firma del técnico', 'Firma del administrador'];
+    const sigLabels = [
+      ...(consent ? ['Cliente: aceptación electrónica'] : customerSignsPdf(order) ? ['Firma del cliente'] : []),
+      'Firma del técnico', 'Firma del administrador',
+    ];
+    const sigW  = (INNER - 20 * (sigLabels.length - 1)) / sigLabels.length;
     sigLabels.forEach((lbl, i) => {
       const sx = MARGIN + i * (sigW + 20);
       doc.moveTo(sx, y + 35).lineTo(sx + sigW, y + 35).strokeColor(C.lightGray).lineWidth(0.5).stroke();
@@ -593,7 +600,7 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
       listo: C.green, por_retirar: '#7c3aed', entregado: C.gray, cancelado: C.red,
     };
 
-    let y = await drawHeader(doc, tenant, 'ORDEN DE TRABAJO', statusLabels[order.status] || '', order.order_number);
+    let y = await drawHeader(doc, tenant, 'ORDEN DE TRABAJO', withOrderType(statusLabels[order.status] || '', order), order.order_number);
 
     // ── Datos principales ─────────────────────────────────────────
     const half = (INNER - 12) / 2;
@@ -969,9 +976,12 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
     // ── Firmas: cliente, técnico y supervisor ──────────────────────
     const sigArea = doc.page.height - 80;
     if (y > sigArea - 40) { doc.addPage(); y = 40; }
-    const sigW3 = (INNER - 60) / 3;
-    const sigLabels = ['Firma y C.C. del cliente', 'Firma y C.C. del técnico', 'Firma y C.C. del supervisor'];
-    [MARGIN, MARGIN + sigW3 + 30, MARGIN + 2 * (sigW3 + 30)].forEach((sx, i) => {
+    const sigLabels = [
+      ...(customerSignsPdf(order) ? ['Firma y C.C. del cliente'] : []),
+      'Firma y C.C. del técnico', 'Firma y C.C. del supervisor',
+    ];
+    const sigW3 = (INNER - 30 * (sigLabels.length - 1)) / sigLabels.length;
+    sigLabels.map((_, i) => MARGIN + i * (sigW3 + 30)).forEach((sx, i) => {
       doc.moveTo(sx, sigArea).lineTo(sx + sigW3, sigArea).strokeColor(C.lightGray).lineWidth(0.5).stroke();
       doc.font('Helvetica').fontSize(7.5).fillColor(C.lightGray)
         .text(sigLabels[i], sx, sigArea + 6, { width: sigW3, align: 'center' });
@@ -1010,7 +1020,7 @@ const generateTechSheetPDF = async (res, order, tenant) => {
       listo: 'LISTO', por_retirar: 'POR RETIRAR', entregado: 'ENTREGADO', cancelado: 'CANCELADO',
     };
 
-    let y = await drawHeader(doc, tenant, 'HOJA DE TRABAJO', statusLabels[order.status] || '', order.order_number);
+    let y = await drawHeader(doc, tenant, 'HOJA DE TRABAJO', withOrderType(statusLabels[order.status] || '', order), order.order_number);
 
     // ── Datos principales ─────────────────────────────────────────
     const half = (INNER - 12) / 2;
@@ -1355,4 +1365,8 @@ module.exports = {
   drawHeader,
   createBufferStream,
   C,
+  // Reutilizados por services/workshop/serviceOrderPdf.service.js
+  drawTextBox,
+  withOrderType,
+  customerSignsPdf,
 };

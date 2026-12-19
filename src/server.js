@@ -305,6 +305,7 @@ app.use('/api/workshop/vehicles',              authMiddleware, tenantMiddleware,
 app.use('/api/workshop/work-orders',           authMiddleware, tenantMiddleware, branchMiddleware, workOrdersRoutes);
 app.use('/api/workshop/appointments',          authMiddleware, tenantMiddleware, branchMiddleware, appointmentsRoutes);
 app.use('/api/workshop/board',                 authMiddleware, tenantMiddleware, branchMiddleware, requireModule('workshop'), require('./routes/workshop/workshopBoard.routes'));
+app.use('/api/workshop/order-types',           authMiddleware, tenantMiddleware, branchMiddleware, requireModule('workshop'), require('./routes/workshop/workOrderTypes.routes'));
 app.use('/api/workshop/commission-settlements',authMiddleware, tenantMiddleware, commissionSettlementsRoutes);
 app.use('/api/workshop/commission-categories', authMiddleware, tenantMiddleware, commissionCategoriesRoutes);
 app.use('/api/workshop/maintenance-types',     authMiddleware, tenantMiddleware, maintenanceTypesRoutes);

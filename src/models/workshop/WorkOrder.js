@@ -187,6 +187,14 @@ const WorkOrder = sequelize.define('WorkOrder', {
     type: DataTypes.TEXT,
     allowNull: true
   },
+  // Vendedor/asesor de la OT (comisión por facturación, migración 2026121801).
+  // Por defecto quien la crea; se copia a la venta que genera.
+  seller_id: {
+    type: DataTypes.UUID,
+    allowNull: true,
+    references: { model: 'users', key: 'id' },
+    onDelete: 'SET NULL',
+  },
   created_by: {
     type: DataTypes.UUID,
     allowNull: true,
@@ -224,6 +232,13 @@ const WorkOrder = sequelize.define('WorkOrder', {
   },
   // Bahía que ocupa la OT (pantalla de taller). NULL = sin bahía. Se libera
   // sola al entregar o cancelar (hook beforeUpdate abajo).
+  // Tipo de orden (migración 2026121802). NULL = sin tipo (como antes).
+  order_type_id: {
+    type: DataTypes.UUID,
+    allowNull: true,
+    references: { model: 'work_order_types', key: 'id' },
+    onDelete: 'SET NULL'
+  },
   bay_id: {
     type: DataTypes.UUID,
     allowNull: true,

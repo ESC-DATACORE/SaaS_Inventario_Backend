@@ -29,6 +29,14 @@ router.get('/pending-billing/customers', salesController.pendingBillingCustomers
 router.get('/pending-billing', salesController.pendingBilling);
 router.post('/bill-pending', salesController.billPending);
 
+// Informe detallado de ventas y comisión de vendedores sobre facturación
+// (services/sales/salesReports.service.js). Antes de /:id.
+const salesReports = require('../controllers/sales/salesReports.controller');
+const reportStaff = checkRole('admin', 'manager', 'accountant', 'super_admin');
+router.get('/reports/detailed',           reportStaff, salesReports.detailed);
+router.get('/reports/seller-commissions', reportStaff, salesReports.sellerCommissions);
+router.get('/sellers',                    salesReports.sellers);
+
 // CRUD de ventas
 router.get('/',    salesController.getAll);
 router.get('/:id', salesController.getById);
@@ -41,6 +49,8 @@ router.delete('/:id', salesController.delete);
 // Acciones especiales
 router.post('/:id/confirm',       salesController.confirm);
 router.post('/:id/cancel',        salesController.cancel);
+// Vendedor de la venta (comisión): editable en cualquier estado por gerencia/contabilidad.
+router.patch('/:id/seller',       checkRole('admin', 'manager', 'accountant', 'super_admin'), salesController.setSeller);
 router.post('/:id/payments',      salesController.registerPayment);
 router.post('/:id/payment-reminders', salesController.registerPaymentReminder);
 // Retenciones que practicó el cliente (abono sin caja)

@@ -1,0 +1,26 @@
+// backend/src/models/workshop/WorkOrderType.js
+// Tipo de orden de trabajo (migración 2026121802). Ver controllers/workshop/workOrderTypes.controller.js.
+const { DataTypes } = require('sequelize');
+const { sequelize } = require('../../config/database');
+
+const WorkOrderType = sequelize.define('WorkOrderType', {
+  id: { type: DataTypes.UUID, defaultValue: DataTypes.UUIDV4, primaryKey: true },
+  tenant_id: { type: DataTypes.UUID, allowNull: false },
+  name: { type: DataTypes.STRING(60), allowNull: false },
+  color: { type: DataTypes.STRING(20), allowNull: true },
+  // false = se cierra sin factura/remisión; el costo de los repuestos va a cost_account_id.
+  generates_invoice: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
+  show_customer_signature: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
+  // Condiciones del servicio propias (orden de servicio impresa); NULL = las de la empresa.
+  service_conditions: { type: DataTypes.TEXT, allowNull: true },
+  cost_account_id: { type: DataTypes.UUID, allowNull: true },
+  cost_third_party_id: { type: DataTypes.UUID, allowNull: true },
+  sort_order: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+  is_active: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
+}, {
+  tableName: 'work_order_types',
+  timestamps: true,
+  underscored: true,
+});
+
+module.exports = WorkOrderType;

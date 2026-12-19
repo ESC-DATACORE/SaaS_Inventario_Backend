@@ -58,6 +58,13 @@ const Product = sequelize.define('Product', {
     allowNull: false,
     defaultValue: false
   },
+  // Descripción libre (migración 2026121803): al agregarlo a una OT se escribe
+  // el trabajo realizado y ese texto reemplaza el nombre en la línea.
+  custom_description: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: false
+  },
   // Tempario (solo servicios de mano de obra): horas estándar de la
   // operación y cómo se fija el precio. 'hourly' = base_price = horas × valor
   // hora de la empresa (business_config.labor_hour_rate), lo mantiene

@@ -351,6 +351,7 @@ const getById = async (req, res) => {
       include: [
         { model: Customer, as: 'customer' },
         { model: User, as: 'creator', attributes: ['id', 'first_name', 'last_name'], required: false },
+        { model: User, as: 'seller', attributes: ['id', 'first_name', 'last_name'], required: false },
         { model: Project, as: 'project', attributes: ['id', 'code', 'name', 'status'], required: false },
         {
           model: SaleItem,
@@ -441,6 +442,7 @@ const create = async (req, res) => {
       global_discount_value = 0,
       quote_valid_until,
       project_id,
+      seller_id,
     } = req.body;
 
     if (!['fixed', 'percentage'].includes(global_discount_type)) {
@@ -732,6 +734,14 @@ const create = async (req, res) => {
       }
     }
 
+    // Vendedor (comisión por facturación): el que venga, si es un usuario de
+    // la empresa; si no, quien crea la venta.
+    saleData.seller_id = userId;
+    if (seller_id && uuidRegex.test(seller_id)) {
+      const seller = await User.findOne({ where: { id: seller_id, tenant_id: tenantId }, attributes: ['id'] });
+      if (seller) saleData.seller_id = seller.id;
+    }
+
     // Cotización: nace con su propio tipo y consecutivo COT- (no es un
     // borrador de venta) -- el resto de documentos se tipan al confirmar.
     if (document_type === 'cotizacion') {
@@ -979,6 +989,12 @@ const update = async (req, res) => {
     if ('technician_id' in updateData) {
       updateData.technician_id = (updateData.technician_id && uuidRegex.test(updateData.technician_id))
         ? updateData.technician_id : null;
+    }
+    // Vendedor: solo un usuario de la empresa; vacío = quien creó la venta.
+    if ('seller_id' in updateData) {
+      const wanted = (updateData.seller_id && uuidRegex.test(updateData.seller_id)) ? updateData.seller_id : null;
+      const seller = wanted ? await User.findOne({ where: { id: wanted, tenant_id: tenantId }, attributes: ['id'] }) : null;
+      updateData.seller_id = seller?.id || sale.created_by || null;
     }
     if ('vehicle_plate' in updateData) {
       updateData.vehicle_plate = updateData.vehicle_plate?.trim()
@@ -3187,7 +3203,36 @@ const annulConsolidated = async (req, res) => {
   }
 };
 
+// Cambiar el vendedor de una venta (cualquier estado: no es dato fiscal, solo
+// define a quién se le liquida la comisión por facturación).
+const setSeller = async (req, res) => {
+  try {
+    const tenantId = req.tenant_id;
+    const sale = await Sale.findOne({ where: { id: req.params.id, tenant_id: tenantId } });
+    if (!sale) return res.status(404).json({ success: false, message: 'Venta no encontrada' });
+    const { seller_id } = req.body || {};
+    let sellerId = null;
+    if (seller_id) {
+      const seller = await User.findOne({ where: { id: seller_id, tenant_id: tenantId }, attributes: ['id', 'first_name', 'last_name'] });
+      if (!seller) return res.status(400).json({ success: false, message: 'El vendedor no es un usuario de la empresa' });
+      sellerId = seller.id;
+    }
+    const before = sale.seller_id;
+    await sale.update({ seller_id: sellerId || sale.created_by || null });
+    await audit({
+      tenant_id: tenantId, user_id: req.user.id, action: 'update', entity: 'sale', entity_id: sale.id,
+      changes: { seller_id: { before, after: sale.seller_id } }, req,
+    });
+    const seller = sale.seller_id ? await User.findByPk(sale.seller_id, { attributes: ['id', 'first_name', 'last_name'] }) : null;
+    res.json({ success: true, data: { id: sale.id, seller_id: sale.seller_id, seller } });
+  } catch (error) {
+    logger.error('Error cambiando vendedor de la venta:', error);
+    res.status(500).json({ success: false, message: 'Error cambiando el vendedor' });
+  }
+};
+
 module.exports = {
+  setSeller,
   buildSaleListWhere,
   generateSaleNumber,
   nextFreeSaleNumber,

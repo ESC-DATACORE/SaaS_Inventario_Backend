@@ -378,6 +378,15 @@ const Sale = sequelize.define('Sale', {
     type: DataTypes.UUID,
     references: { model: 'users', key: 'id' },
   },
+  // Vendedor (comisión por facturación, migración 2026121801). Por defecto
+  // quien crea la venta; editable. Las ventas que salen de una OT lo copian
+  // de work_orders.seller_id. NULL en datos viejos = usar created_by.
+  seller_id: {
+    type: DataTypes.UUID,
+    allowNull: true,
+    references: { model: 'users', key: 'id' },
+    onDelete: 'SET NULL',
+  },
 }, {
   tableName: 'sales',
   timestamps: true,

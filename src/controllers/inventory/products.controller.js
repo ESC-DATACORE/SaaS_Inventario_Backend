@@ -396,7 +396,7 @@ const createProduct = async (req, res) => {
       min_stock = 0, max_stock, product_type = 'simple',
       track_inventory = true, is_active = true, is_for_sale = true,
       is_for_purchase = true, has_tax = true, tax_percentage = 19, price_includes_tax = false,
-      tax_config, is_labor = false, vehicle, retention_concept, allow_negative_stock = false,
+      tax_config, is_labor = false, custom_description = false, vehicle, retention_concept, allow_negative_stock = false,
       margin_inherited = false, unspsc_code, revenue_account_id, deferred_months, deferred_account_id,
       standard_hours, labor_pricing_mode
     } = req.body;
@@ -544,6 +544,7 @@ const createProduct = async (req, res) => {
         is_active, is_for_sale, is_for_purchase, has_tax, tax_percentage, price_includes_tax,
         tax_config: finalTaxConfig,
         is_labor: safeProductType === 'service' ? !!is_labor : false,
+        custom_description: safeProductType === 'service' ? !!custom_description : false,
         // Tempario (solo mano de obra): horas estándar y modo de precio.
         standard_hours: safeProductType === 'service' && is_labor && Number(standard_hours) > 0 ? Number(standard_hours) : null,
         labor_pricing_mode: safeProductType === 'service' && is_labor && ['fixed', 'hourly'].includes(labor_pricing_mode) ? labor_pricing_mode : null,
@@ -733,6 +734,10 @@ const updateProduct = async (req, res) => {
     // Producto que hereda: el margen sale de su categoría (la nueva, si se
     // cambió) o del global, nunca del formulario.
     if (updateData.margin_inherited !== undefined) updateData.margin_inherited = !!updateData.margin_inherited;
+    // Descripción libre: solo servicios / mano de obra.
+    if (updateData.custom_description !== undefined) {
+      updateData.custom_description = !!updateData.custom_description && (updateData.product_type || product.product_type) === 'service';
+    }
     const inherits = updateData.margin_inherited !== undefined ? updateData.margin_inherited : product.margin_inherited;
     if (inherits) {
       const categoryId = updateData.category_id !== undefined ? updateData.category_id : product.category_id;

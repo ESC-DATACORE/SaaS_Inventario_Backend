@@ -21,6 +21,11 @@ router.get('/quote-notifications/pending', ctrl.getPendingQuoteNotifications);
 router.post('/quote-notifications/seen-all', ctrl.markAllQuoteNotificationsSeen);
 router.post('/quote-notifications/:quoteRequestId/seen', ctrl.markQuoteNotificationSeen);
 router.get('/quote-requests', ctrl.getWorkshopQuotes);
+// Textos base y variables de la orden de servicio impresa (Configuración → Taller).
+router.get('/service-order-print/defaults', (req, res) => {
+  const { DEFAULT_SETTINGS, DEFAULT_CONDITIONS, VARIABLES } = require('../../services/workshop/serviceOrderPrint.service');
+  res.json({ success: true, data: { settings: DEFAULT_SETTINGS, conditions: DEFAULT_CONDITIONS, variables: VARIABLES } });
+});
 router.get('/', ctrl.list);
 router.get('/:id/pdf', ctrl.generatePDF);
 router.get('/:id', ctrl.getById);
@@ -57,9 +62,13 @@ router.delete('/:id/combos/:groupId', ctrl.removeCombo);
 router.post('/:id/quote-requests', ctrl.sendQuoteRequest);
 router.post('/:id/quote-requests/:quoteRequestId/resend', ctrl.resendQuoteRequest);
 router.post('/:id/quote-requests/:quoteRequestId/apply', ctrl.applyApprovedItems);
+// El operador registra la aprobación del cliente (presencial, teléfono...).
+router.post('/:id/quote-requests/manual-approval', ctrl.registerManualApproval);
 
 // Generar remisión
 router.post('/:id/generate-sale', ctrl.generateSale);
+// Tipo de orden que no factura (ej. garantía): cierre con costo de repuestos.
+router.post('/:id/close-without-invoice', ctrl.closeWithoutInvoice);
 
 // Pagos / abonos
 router.get('/:id/payments', ctrl.getPaymentHistory);

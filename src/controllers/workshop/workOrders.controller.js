@@ -5,7 +5,7 @@ const {
   WorkOrder, WorkOrderItem, WorkOrderQuoteRequest, Vehicle, Customer, User,
   Warehouse, Product, InventoryMovement, Sale, SaleItem,
   DiagramTemplate, WorkOrderDiagnosisMark, CommissionCategory, Combo, ComboItem,
-  WorkshopBay, Branch,
+  WorkshopBay, Branch, WorkOrderType,
 } = require('../../models');
 const { Op } = require('sequelize');
 const audit = require('../../utils/audit');
@@ -93,6 +93,7 @@ const WO_SAFE_ATTRS = [
   'created_by','created_at','updated_at','share_token','bay_id','status_changed_at','closed_at',
   'driver_customer_id',
   'external_source','external_id','external_status','external_synced_at',
+  'order_type_id','seller_id',
 ];
 
 // Include para cargar el técnico responsable de cada ítem
@@ -256,6 +257,7 @@ const list = async (req, res) => {
     }
     if (technician_id) where.technician_id = technician_id;
     if (customer_id)   where.customer_id   = customer_id;
+    if (req.query.order_type_id) where.order_type_id = req.query.order_type_id === 'none' ? null : req.query.order_type_id;
     const term = String(search || '').trim();
     if (term) {
       // Número de OT, placa (también escrita con espacio o guion), cliente
@@ -277,6 +279,7 @@ const list = async (req, res) => {
         { model: Customer, as: 'customer',   attributes: ['id', 'first_name', 'last_name', 'business_name', 'phone'] },
         { model: Customer, as: 'driver',     attributes: ['id', 'first_name', 'last_name', 'business_name', 'phone'], required: false },
         { model: User,     as: 'technician', attributes: ['id', 'first_name', 'last_name'] },
+        { model: WorkOrderType, as: 'order_type', attributes: ['id', 'name', 'color', 'generates_invoice'], required: false },
         WAREHOUSE_BRANCH_INCLUDE,
       ],
       order:    [['received_at', 'DESC']],
@@ -330,11 +333,13 @@ const getById = async (req, res) => {
         { model: User,     as: 'creator_wo', attributes: ['id', 'first_name', 'last_name'] },
         WAREHOUSE_BRANCH_INCLUDE,
         { model: WorkshopBay, as: 'bay',     attributes: ['id', 'name', 'kind'] },
+        { model: WorkOrderType, as: 'order_type', required: false },
+        { model: User,     as: 'seller',     attributes: ['id', 'first_name', 'last_name'], required: false },
         { model: Sale,     as: 'sale',       attributes: ['id', 'sale_number', 'status', 'total_amount'] },
         {
           model: WorkOrderItem, as: 'items',
           include: [
-            { model: Product, as: 'product', attributes: ['id', 'name', 'sku', 'current_stock', 'product_type'] },
+            { model: Product, as: 'product', attributes: ['id', 'name', 'sku', 'current_stock', 'product_type', 'custom_description'] },
             ITEM_TECHNICIAN_INCLUDE,
             ITEM_COMMISSION_CATEGORY_INCLUDE,
           ],
@@ -399,6 +404,26 @@ async function resolveDriverId({ tenant_id, driverId, customerId, transaction })
   return driver.id;
 }
 
+// Vendedor de la OT (comisión sobre facturación): usuario activo de la empresa.
+async function resolveSellerId(tenant_id, value, transaction) {
+  if (value === undefined) return undefined;
+  if (!value) return null;
+  const user = await User.findOne({ where: { id: value, tenant_id }, attributes: ['id'], transaction });
+  if (!user) throw Object.assign(new Error('Vendedor no válido'), { status: 400 });
+  return user.id;
+}
+
+// Tipo de orden opcional: '' / null = sin tipo. Debe ser de la empresa y estar
+// activo (un tipo inactivo ya asignado se conserva si no cambia).
+async function resolveOrderTypeId(tenant_id, value, transaction, currentId = null) {
+  if (value === undefined) return undefined;
+  if (!value) return null;
+  if (value === currentId) return value;
+  const type = await WorkOrderType.findOne({ where: { id: value, tenant_id, is_active: true }, transaction });
+  if (!type) throw Object.assign(new Error('Tipo de orden no válido'), { status: 400 });
+  return type.id;
+}
+
 /**
  * Crea la OT dentro de `transaction` (no hace commit). Asume que vehicle_id y
  * customer_id ya fueron validados por el llamador.
@@ -458,7 +483,11 @@ async function createWorkOrderCore({ tenant_id, user_id, branch_id, data, transa
     technician_id: sanitizedTechnicianId,
     warehouse_id: sanitizedWarehouseId,
     bay_id: bayId,
-    mileage_in, problem_description, promised_at, notes,
+    order_type_id: (await resolveOrderTypeId(tenant_id, data.order_type_id, transaction)) ?? null,
+    // Vendedor (comisión por facturación): por defecto quien crea la OT.
+    seller_id: (await resolveSellerId(tenant_id, data.seller_id, transaction)) || user_id,
+    mileage_in, problem_description, notes,
+    promised_at: promised_at || null, // opcional
     created_by: user_id,
     received_at: new Date(),
   }, { transaction });
@@ -925,8 +954,14 @@ const update = async (req, res) => {
       customer_id, vehicle_id, technician_id, warehouse_id, promised_at,
       problem_description, diagnosis, work_performed,
       notes, mileage_in, mileage_out, discount_type, discount_value,
-      quality_checklist,
+      quality_checklist, order_type_id, seller_id,
     } = req.body;
+    const sellerPatch = seller_id !== undefined
+      ? { seller_id: await resolveSellerId(req.user.tenant_id, seller_id) }
+      : {};
+    const orderTypePatch = order_type_id !== undefined
+      ? { order_type_id: await resolveOrderTypeId(req.user.tenant_id, order_type_id, undefined, order.order_type_id) }
+      : {};
 
     // El cliente es obligatorio (ver create) -- si se envía explícitamente
     // vacío al editar, no se permite dejar la OT sin cliente.
@@ -965,8 +1000,11 @@ const update = async (req, res) => {
 
     await order.update({
       ...driverPatch,
+      ...orderTypePatch,
+      ...sellerPatch,
       customer_id, vehicle_id,
-      technician_id, warehouse_id, promised_at,
+      technician_id, warehouse_id,
+      promised_at: promised_at === '' ? null : promised_at, // opcional: vacío la borra
       problem_description, diagnosis, work_performed,
       notes, mileage_in, mileage_out,
       discount_type:  discount_type  !== undefined ? discount_type : order.discount_type,
@@ -1071,6 +1109,14 @@ const changeStatus = async (req, res) => {
     if (order.status === 'listo' && status !== 'entregado') {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'La OT está en "Listo" (bloqueada). Solo puede pasar a "Entregado", o un administrador debe reversarla primero.' });
+    }
+
+    if (status === 'entregado' && order.status === 'listo' && order.order_type_id && !order.sale_id) {
+      const orderType = await WorkOrderType.findOne({ where: { id: order.order_type_id, tenant_id: req.user.tenant_id }, transaction });
+      if (orderType && !orderType.generates_invoice) {
+        await transaction.rollback();
+        return res.status(400).json({ success: false, code: 'ORDER_TYPE_NO_INVOICE', message: `Las OT de tipo "${orderType.name}" se cierran con "Cerrar sin factura" (registra el costo de los repuestos).` });
+      }
     }
 
     const updates = { status };
@@ -1184,7 +1230,7 @@ const changeStatus = async (req, res) => {
         {
           model: WorkOrderItem, as: 'items',
           include: [
-            { model: Product, as: 'product', attributes: ['id', 'name', 'sku', 'current_stock', 'product_type'] },
+            { model: Product, as: 'product', attributes: ['id', 'name', 'sku', 'current_stock', 'product_type', 'custom_description'] },
             ITEM_TECHNICIAN_INCLUDE,
           ],
         },
@@ -1379,6 +1425,19 @@ const revertStatus = async (req, res) => {
       }
     }
 
+    // Cerrada sin factura (tipo de orden que no factura): se reversa el asiento
+    // del costo de los repuestos; los repuestos siguen en la OT.
+    if (!order.sale_id && isClosed(order.status)) {
+      setImmediate(async () => {
+        try {
+          const { reverseSourceEntries } = require('../../services/accounting/autoEntries.service');
+          await reverseSourceEntries('work_order_internal_close', order.id, tenant_id, req.user.id, `OT ${order.order_number} reversada por administrador — ${reason}`);
+        } catch (err) {
+          logger.warn(`[accounting] Error revirtiendo cierre sin factura de la OT ${order.id}: ${err.message}`);
+        }
+      });
+    }
+
     const previousStatus = order.status;
     const auditLine = `[${new Date().toISOString()}] Reversada de "${previousStatus}" a "${target_status}" por ${req.user.first_name || ''} ${req.user.last_name || ''} (${req.user.id}). Motivo: ${reason}`;
 
@@ -1411,7 +1470,7 @@ const revertStatus = async (req, res) => {
         {
           model: WorkOrderItem, as: 'items',
           include: [
-            { model: Product, as: 'product', attributes: ['id', 'name', 'sku', 'current_stock', 'product_type'] },
+            { model: Product, as: 'product', attributes: ['id', 'name', 'sku', 'current_stock', 'product_type', 'custom_description'] },
             ITEM_TECHNICIAN_INCLUDE,
           ],
         },
@@ -1462,6 +1521,11 @@ function externalLinesLockedMessage(order) {
 async function createCatalogItem({
   order, tenant_id, user_id, product_id, item_type, qty, unit_price, tax_percentage,
   technician_id, requiresApproval, comboFields = {}, transaction,
+  // Productos con descripción libre (products.custom_description): el texto
+  // del trabajo realizado reemplaza el nombre de la referencia en la línea.
+  customDescription = null,
+  // Solo el alta manual exige el texto; combos e integraciones caen al nombre.
+  requireDescription = false,
   // true/false fuerza si unit_price trae el IVA incluido (integraciones como
   // Impulsa, cuyos valores siempre vienen con IVA); null = lo que diga el producto.
   priceIncludesTaxOverride = null,
@@ -1470,6 +1534,11 @@ async function createCatalogItem({
 
   const product = await Product.findOne({ where: { id: product_id, tenant_id }, transaction });
   if (!product) throw new WorkOrderItemError(404, 'Producto no encontrado');
+  const typed = product.custom_description ? String(customDescription || '').trim() : '';
+  const lineName = typed || product.name;
+  if (product.custom_description && requireDescription && !typed) {
+    throw new WorkOrderItemError(400, `Describe el trabajo realizado para "${product.name}"`);
+  }
 
   // Validar combinación tipo/producto
   if (item_type === 'repuesto' && product.product_type === 'service') {
@@ -1525,7 +1594,7 @@ async function createCatalogItem({
     work_order_id: order.id,
     item_type,
     product_id,
-    product_name: product.name,
+    product_name: lineName,
     product_sku:  product.sku,
     quantity:     qty,
     unit_price:   price,
@@ -1651,6 +1720,7 @@ const addItem = async (req, res) => {
         ({ item, stockWarnings } = await createCatalogItem({
           order, tenant_id, user_id: req.user.id, product_id, item_type, qty,
           unit_price, tax_percentage, technician_id: itemTechnicianId, requiresApproval, transaction,
+          customDescription: product_name, requireDescription: true,
         }));
       } catch (itemError) {
         await transaction.rollback();
@@ -1980,19 +2050,20 @@ const updateItem = async (req, res) => {
 
     const updates = { quantity: qty, unit_price: price };
 
-    if (item.item_type === 'free_line' && product_name !== undefined) {
-      if (!product_name.trim()) {
+    const product = item.product_id ? await Product.findOne({ where: { id: item.product_id, tenant_id }, transaction }) : null;
+    // Descripción editable: línea libre, o producto con descripción libre.
+    if ((item.item_type === 'free_line' || product?.custom_description) && product_name !== undefined) {
+      if (!String(product_name).trim()) {
         await transaction.rollback();
-        return res.status(400).json({ success: false, message: 'La descripción de la línea libre es requerida' });
+        return res.status(400).json({ success: false, message: item.item_type === 'free_line' ? 'La descripción de la línea libre es requerida' : 'Describe el trabajo realizado' });
       }
-      updates.product_name = product_name.trim();
+      updates.product_name = String(product_name).trim();
     }
 
     const taxPct = tax_percentage !== undefined ? parseFloat(tax_percentage) : parseFloat(item.tax_percentage) || 0;
     updates.tax_percentage = taxPct;
     // Mismo cálculo que al agregar (createCatalogItem): si el producto tiene
     // el precio con IVA incluido, el IVA se extrae del precio, no se suma.
-    const product = item.product_id ? await Product.findOne({ where: { id: item.product_id, tenant_id }, transaction }) : null;
     const priceIncludesTax = Boolean(product) && toBool(product.price_includes_tax, false);
     if (taxPct > 0 && priceIncludesTax) {
       const gross = qty * price;
@@ -2882,12 +2953,247 @@ async function respondQuoteRequestBody({ orderId, quoteRequestId, approvals, app
   }
 }
 
+// ── CERRAR SIN FACTURA ────────────────────────────────────────────────────────
+
+/**
+ * Cierra una OT cuyo tipo de orden no genera factura (ej. garantía): descuenta
+ * los repuestos aprobados que falten, deja la OT 'por_retirar' (o 'entregado'
+ * con vehicle_picked_up) y registra el costo de los repuestos contra la cuenta
+ * del tipo de orden. Body: { vehicle_picked_up?, mileage_out? }.
+ */
+const closeWithoutInvoice = async (req, res) => {
+  const tenant_id = req.user.tenant_id;
+  const transaction = await sequelize.transaction();
+  try {
+    const order = await WorkOrder.findOne({
+      where: { id: req.params.id, tenant_id },
+      include: [{ model: WorkOrderItem, as: 'items' }, { model: WorkOrderType, as: 'order_type', required: false }],
+      transaction,
+    });
+    if (!order) { await transaction.rollback(); return res.status(404).json({ success: false, message: 'Orden no encontrada' }); }
+    const type = order.order_type;
+    if (!type || type.generates_invoice) {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: 'Solo las OT de un tipo que no genera factura se cierran sin factura' });
+    }
+    if (order.sale_id || order.closed_at || isClosed(order.status)) {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: 'Esta OT ya está cerrada' });
+    }
+    if (order.status !== 'listo') {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: 'La OT debe estar en "Listo" para cerrarla' });
+    }
+    if (Number(order.paid_amount || 0) > 0) {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: 'La OT tiene abonos del cliente: pásalos a anticipo o devuélvelos antes de cerrarla sin factura' });
+    }
+    if ((order.items || []).some((i) => i.approval_status === 'pendiente')) {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: 'Hay ítems pendientes de aprobación: decide sobre ellos antes de cerrar' });
+    }
+
+    // Repuestos aprobados que aún no descontaron inventario.
+    const parts = (order.items || []).filter((i) => i.item_type === 'repuesto' && (i.approval_status || 'aprobado') === 'aprobado');
+    for (const item of parts.filter((i) => !i.inventory_movement_id && i.product_id)) {
+      const product = await Product.findOne({ where: { id: item.product_id, tenant_id }, transaction });
+      if (!product || !product.track_inventory) continue;
+      if (!product.allow_negative_stock && parseFloat(product.current_stock) < parseFloat(item.quantity)) {
+        await transaction.rollback();
+        return res.status(400).json({ success: false, message: `Stock insuficiente de "${product.name}". Disponible: ${product.current_stock}` });
+      }
+      await applyItemStockMovement(item, order, product, tenant_id, req.user.id, transaction);
+    }
+    const movementIds = (await WorkOrderItem.findAll({
+      where: { work_order_id: order.id, item_type: 'repuesto', approval_status: 'aprobado', inventory_movement_id: { [Op.not]: null } },
+      attributes: ['inventory_movement_id'], transaction,
+    })).map((i) => i.inventory_movement_id);
+    const movements = movementIds.length
+      ? await InventoryMovement.findAll({ where: { id: movementIds, tenant_id }, attributes: ['total_cost'], transaction })
+      : [];
+    const totalCost = movements.reduce((sum, m) => sum + (parseFloat(m.total_cost) || 0), 0);
+
+    const now = new Date();
+    const pickedUp = !order.vehicle_id || req.body?.vehicle_picked_up === true;
+    const updates = { status: pickedUp ? 'entregado' : 'por_retirar', closed_at: now, delivered_at: pickedUp ? now : null };
+    if (pickedUp && req.body?.mileage_out) {
+      updates.mileage_out = parseInt(req.body.mileage_out, 10);
+      if (order.vehicle_id) {
+        await Vehicle.update({ current_mileage: updates.mileage_out }, { where: { id: order.vehicle_id, tenant_id }, transaction });
+      }
+    }
+    await order.update(updates, { transaction });
+    await transaction.commit();
+
+    if (pickedUp) await generateMaintenanceRecordsSafe(order.id, tenant_id);
+
+    setImmediate(async () => {
+      try {
+        const { generateWorkOrderInternalCloseEntry } = require('../../services/accounting/autoEntries.service');
+        const branchId = req.branch_id
+          || await dianService.resolveDocumentBranchId({ warehouse_id: order.warehouse_id }, tenant_id);
+        await generateWorkOrderInternalCloseEntry(order, type, totalCost, tenant_id, req.user.id, { branchId });
+      } catch (err) {
+        logger.warn(`[accounting] Error en asiento de cierre sin factura de la OT ${order.id}: ${err.message}`);
+      }
+    });
+
+    await audit({
+      tenant_id, user_id: req.user.id, action: 'CLOSE_WORK_ORDER_WITHOUT_INVOICE',
+      entity: 'work_order', entity_id: order.id,
+      changes: { order_number: order.order_number, order_type: type.name, parts_cost: totalCost, status: updates.status },
+      req,
+    });
+
+    res.json({
+      success: true,
+      message: `OT cerrada sin factura (${type.name})`,
+      data: { status: updates.status, parts_cost: totalCost },
+    });
+  } catch (error) {
+    if (!transaction.finished) await transaction.rollback();
+    logger.error('Error cerrando OT sin factura:', error);
+    res.status(500).json({ success: false, message: error.message || 'Error al cerrar la OT' });
+  }
+};
+
+// ── APROBACIÓN MANUAL ─────────────────────────────────────────────────────────
+
+const MANUAL_APPROVAL_CHANNELS = ['presencial', 'telefono', 'whatsapp', 'correo', 'otro'];
+
+/**
+ * El operador registra la respuesta del cliente a los ítems pendientes de
+ * aprobación (aprobó en persona, por teléfono...), se haya enviado o no el
+ * enlace. Debe decidir TODOS los ítems pendientes de la OT. La ronda queda
+ * 'respondida' igual que por el enlace, con medio, nota y usuario que la
+ * registró. Los repuestos aprobados se aplican después con "Aplicar", como
+ * en el flujo del enlace.
+ */
+const registerManualApproval = async (req, res) => {
+  const tenant_id = req.user.tenant_id;
+  const { approved_by_name, approved_by_document, channel, notes } = req.body || {};
+  let { approvals } = req.body || {};
+
+  if (!approved_by_name || !String(approved_by_name).trim()) {
+    return res.status(400).json({ success: false, message: 'Indica quién aprobó (nombre del cliente o de quien autoriza)' });
+  }
+  if (!MANUAL_APPROVAL_CHANNELS.includes(channel)) {
+    return res.status(400).json({ success: false, message: 'Indica el medio por el que el cliente aprobó' });
+  }
+  if (!Array.isArray(approvals) || approvals.length === 0) {
+    return res.status(400).json({ success: false, message: 'No se recibió ninguna decisión' });
+  }
+
+  const transaction = await sequelize.transaction();
+  try {
+    const order = await WorkOrder.findOne({ where: { id: req.params.id, tenant_id }, transaction });
+    if (!order) { await transaction.rollback(); return res.status(404).json({ success: false, message: 'Orden no encontrada' }); }
+    if (LOCKED_STATUSES.includes(order.status)) {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: 'La OT está bloqueada: no se pueden registrar aprobaciones' });
+    }
+
+    const pending = await WorkOrderItem.findAll({
+      where: { work_order_id: order.id, approval_status: 'pendiente' },
+      attributes: ['id', 'combo_group_id', 'quote_request_id'],
+      transaction,
+    });
+    if (!pending.length) {
+      await transaction.rollback();
+      return res.status(409).json({ success: false, message: 'La OT no tiene ítems pendientes de aprobación' });
+    }
+    approvals = expandComboApprovals(approvals, pending);
+    const decided = new Map(approvals.map((a) => [a.item_id, a]));
+    const missing = pending.filter((i) => !decided.has(i.id));
+    if (missing.length) {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: `Falta decidir ${missing.length} ítem(s) pendiente(s)` });
+    }
+
+    // Ronda: la que espera respuesta del cliente (enlace ya enviado), o una
+    // nueva para lo que nunca se envió. Así no se pisa una ronda ya respondida.
+    let quoteRequest = await WorkOrderQuoteRequest.findOne({
+      where: { work_order_id: order.id, tenant_id, status: 'enviada' },
+      order: [['created_at', 'DESC']],
+      transaction,
+    });
+    if (!quoteRequest) {
+      quoteRequest = await WorkOrderQuoteRequest.create({ tenant_id, work_order_id: order.id, status: 'enviada' }, { transaction });
+    }
+
+    for (const item of pending) {
+      const a = decided.get(item.id);
+      await WorkOrderItem.update(
+        {
+          approval_status: a.approved ? 'aprobado' : 'rechazado',
+          rejection_reason: a.approved ? null : (a.rejection_reason || null),
+          quote_request_id: item.quote_request_id || quoteRequest.id,
+        },
+        { where: { id: item.id, work_order_id: order.id }, transaction }
+      );
+    }
+
+    // Si una ronda enviada distinta quedó sin pendientes, también se cierra.
+    const roundIds = [...new Set(pending.map((i) => i.quote_request_id).filter(Boolean)), quoteRequest.id];
+    const now = new Date();
+    await WorkOrderQuoteRequest.update(
+      {
+        status: 'respondida',
+        responded_at: now,
+        approved_by_name: String(approved_by_name).trim().slice(0, 150),
+        approved_by_document: approved_by_document ? String(approved_by_document).trim().slice(0, 30) : null,
+        approved_ip: null,
+        approval_channel: channel,
+        approval_notes: notes ? String(notes).trim() : null,
+        registered_by: req.user.id,
+        staff_seen_at: now,
+      },
+      { where: { id: roundIds, work_order_id: order.id, status: 'enviada' }, transaction }
+    );
+
+    const allItems = await WorkOrderItem.findAll({ where: { work_order_id: order.id }, transaction });
+    const { subtotal, tax_amount } = calcTotals(allItems);
+    const disc = resolveDiscountAmount(order, subtotal + tax_amount);
+    await order.update({ subtotal, tax_amount, discount_amount: disc, total_amount: subtotal + tax_amount - disc }, { transaction });
+
+    await transaction.commit();
+
+    await audit({
+      tenant_id, user_id: req.user.id, action: 'MANUAL_QUOTE_APPROVAL',
+      entity: 'work_order', entity_id: order.id,
+      changes: {
+        order_number: order.order_number, approved_by_name, channel, notes: notes || null,
+        approved: approvals.filter((a) => a.approved).length,
+        rejected: approvals.filter((a) => !a.approved).length,
+      },
+      req,
+    });
+    require('../../services/workshop/workshopBoard.service')
+      .notifyOrder(order, 'quote')
+      .catch((e) => logger.warn(`[workshop-board] aviso de cotización: ${e.message}`));
+
+    res.json({ success: true, message: 'Aprobación registrada' });
+  } catch (error) {
+    if (!transaction.finished) await transaction.rollback();
+    logger.error('Error registrando aprobación manual:', error);
+    res.status(500).json({ success: false, message: 'Error al registrar la aprobación' });
+  }
+};
+
 // ── GENERATE REMISION ─────────────────────────────────────────────────────────
 
 // Núcleo del cierre de una OT con remisión o factura. Recibe un objeto con
 // la forma de un request ({ params: { id }, user, branch_id, body }) y
 // devuelve { status, body } en vez de responder: así lo reutiliza la
 // facturación de varias OT en una sola factura (pendingBilling.service.js).
+// Estados desde los que se puede facturar en un solo paso (si la empresa lo
+// activó en Configuración → Taller).
+const QUICK_INVOICE_FROM = ['recibido', 'en_proceso', 'en_espera'];
+async function isQuickInvoiceEnabled(tenantId, transaction) {
+  const t = await Tenant.findByPk(tenantId, { attributes: ['business_config'], transaction });
+  return t?.business_config?.workshop_quick_invoice === true;
+}
+
 async function generateSaleCore(req) {
   const reply = (status, body) => ({ status, body });
   const transaction = await sequelize.transaction();
@@ -2908,9 +3214,30 @@ async function generateSaleCore(req) {
 
     if (!order) { await transaction.rollback(); return reply(404, { success: false, message: 'Orden no encontrada' }); }
     if (order.sale_id) { await transaction.rollback(); return reply(400, { success: false, message: 'Esta OT ya tiene un documento generado' }); }
+    if (order.order_type_id) {
+      const orderType = await WorkOrderType.findOne({ where: { id: order.order_type_id, tenant_id }, transaction });
+      if (orderType && !orderType.generates_invoice) {
+        await transaction.rollback();
+        return reply(400, { success: false, code: 'ORDER_TYPE_NO_INVOICE', message: `Las OT de tipo "${orderType.name}" no generan factura: ciérrala con "Cerrar sin factura".` });
+      }
+    }
+    // Facturación en un paso (business_config.workshop_quick_invoice): desde
+    // recibido / en proceso / en espera la OT pasa a "listo" dentro de esta
+    // misma transacción -- si la factura falla, la OT queda como estaba.
+    let quickFromStatus = null;
     if (!FINISHED_STATUSES.includes(order.status)) {
-      await transaction.rollback();
-      return reply(400, { success: false, message: 'La OT debe estar en estado "listo" para generar el documento' });
+      const quickAllowed = req.body.quick_invoice === true && QUICK_INVOICE_FROM.includes(order.status)
+        && await isQuickInvoiceEnabled(tenant_id, transaction);
+      if (!quickAllowed) {
+        await transaction.rollback();
+        return reply(400, { success: false, message: 'La OT debe estar en estado "listo" para generar el documento' });
+      }
+      if ((order.items || []).some(i => i.approval_status === 'pendiente')) {
+        await transaction.rollback();
+        return reply(400, { success: false, code: 'QUOTE_PENDING', message: 'La OT tiene ítems pendientes de aprobación del cliente: regístrala o quítalos antes de facturar.' });
+      }
+      quickFromStatus = order.status;
+      await order.update({ status: 'listo', completed_at: order.completed_at || new Date() }, { transaction });
     }
     if (!order.items || order.items.length === 0) {
       await transaction.rollback();
@@ -3088,14 +3415,66 @@ async function generateSaleCore(req) {
       excessPortions.push({ payment: p, amount: excess, accounted });
       return { ...p, moved_to_advance_amount: woPayments.round2(Number(p.moved_to_advance_amount || 0) + excess) };
     });
-    const salePaid = woPayments.round2(transferredPayments.reduce((sum, p) => sum + p.amount, 0));
-    const woMethods = [...new Set(transferredPayments.map((p) => p.method).filter(Boolean))];
+    const woPaid = woPayments.round2(transferredPayments.reduce((sum, p) => sum + p.amount, 0));
+
+    // Cobro al facturar: la misma ventana que confirma una venta (contado,
+    // parcial, mixto, crédito). Lo recibido entra en el asiento de la venta
+    // (in_sale_entry, a caja/bancos) con su recibo, en esta transacción --
+    // así la factura sale a la DIAN como contado si se pagó todo, y no hace
+    // falta ir a la venta a registrar el pago.
+    const checkoutParts = [];
+    if (Array.isArray(req.body.payment_splits)) {
+      for (const sp of req.body.payment_splits) {
+        const amount = woPayments.round2(parseFloat(sp?.amount) || 0);
+        if (amount > 0) checkoutParts.push({ method: sp.method || 'cash', amount, bank_account_id: sp.bank_account_id || null });
+      }
+    } else if (parseFloat(req.body.paid_amount) > 0) {
+      checkoutParts.push({ method: req.body.payment_method || 'cash', amount: woPayments.round2(parseFloat(req.body.paid_amount)), bank_account_id: req.body.bank_account_id || null });
+    }
+    const checkoutRoom = woPayments.round2(Math.max(saleTotalAmount - woPaid, 0));
+    const checkoutAsked = woPayments.round2(checkoutParts.reduce((sum, p) => sum + p.amount, 0));
+    if (checkoutAsked > checkoutRoom + 1) {
+      await transaction.rollback();
+      return reply(400, { success: false, message: `El pago (${checkoutAsked.toLocaleString('es-CO')}) supera el saldo por cobrar de la OT (${checkoutRoom.toLocaleString('es-CO')}).` });
+    }
+    const checkoutPayments = [];
+    let checkoutSession = null;
+    if (checkoutParts.length) {
+      const cashCheck = await resolvePaymentSession(tenant_id, req.branch_id, transaction);
+      if (cashCheck.missing) {
+        await transaction.rollback();
+        return reply(400, { success: false, message: 'No hay una caja abierta en esta sede. Abre la caja antes de registrar pagos.' });
+      }
+      checkoutSession = cashCheck.session;
+      let room = checkoutRoom;
+      for (const part of checkoutParts) {
+        const amount = woPayments.round2(Math.min(part.amount, room));
+        if (amount <= 0) continue;
+        room = woPayments.round2(room - amount);
+        checkoutPayments.push({
+          payment_id: require('crypto').randomUUID(),
+          date: new Date(),
+          amount,
+          method: part.method,
+          bank_account_id: await resolveSelectedBankAccountId(tenant_id, part.bank_account_id, part.method, transaction),
+          in_sale_entry: true,
+          user_id: req.user.id,
+          notes: `Pago recibido al facturar la OT ${order.order_number}`,
+          cash_session_id: checkoutSession?.id || null,
+          branch_id: req.branch_id,
+        });
+      }
+    }
+    const salePaid = woPayments.round2(woPaid + checkoutPayments.reduce((sum, p) => sum + p.amount, 0));
+    const woMethods = [...new Set([...transferredPayments, ...checkoutPayments].map((p) => p.method).filter(Boolean))];
 
     const sale = await Sale.create({
       tenant_id,
       branch_id: saleBranchId || null,
       sale_number,
       document_type,
+      // El vendedor de la factura es el de la OT (comisión por facturación).
+      seller_id: order.seller_id || order.created_by || req.user.id,
       customer_id:      billingCustomerId(order),
       customer_name:    customerName,
       customer_phone:   customer?.phone  || null,
@@ -3132,11 +3511,12 @@ async function generateSaleCore(req) {
       // plazo enviado o el del cliente (XML DIAN + RADIAN, ver paymentTerms.service.js).
       ...require('../../services/sales/paymentTerms.service').resolvePaymentTerms({
         total: saleTotalAmount,
-        settled: salePaid,
+        // + anticipos que la ventana aplica justo después (cuentan como pago).
+        settled: salePaid + (parseFloat(req.body.advance_amount) || 0),
         creditDays: req.body.credit_days,
         paymentTerms: customer?.payment_terms,
       }),
-      payment_history:  transferredPayments,
+      payment_history:  [...transferredPayments, ...checkoutPayments],
       dian_status:      document_type === 'factura' ? 'pending' : 'not_applicable',
       notes: `Generada desde OT ${order.order_number}${order.work_performed ? '. ' + order.work_performed : ''}`.trim(),
       created_by: req.user.id,
@@ -3150,6 +3530,33 @@ async function generateSaleCore(req) {
       tax_breakdown,
       ...(aiuResult ? aiuResult.fields : {}),
     }, { transaction });
+
+    // Recibos de caja del cobro al facturar (mismo registro que confirmar una
+    // venta). Cada número se toma justo antes de crear su recibo: el
+    // consecutivo sale de la tabla, así que dos seguidos sin guardar se repetirían.
+    if (checkoutPayments.length) {
+      const { Receipt } = require('../../models');
+      const { generateReceiptNumber } = require('../../services/finance/receiptNumber.service');
+      for (const p of checkoutPayments) {
+        p.receipt_number = await generateReceiptNumber(tenant_id, transaction);
+        await Receipt.create({
+          tenant_id,
+          branch_id: req.branch_id,
+          receipt_number: p.receipt_number,
+          source_type: 'sale',
+          source_id: sale.id,
+          payment_id: p.payment_id,
+          cash_session_id: p.cash_session_id,
+          amount: p.amount,
+          method: p.method,
+          payment_date: p.date,
+          reference: sale.sale_number,
+          customer_name: customerName,
+          created_by: req.user.id,
+        }, { transaction });
+      }
+      await sale.update({ payment_history: [...transferredPayments, ...checkoutPayments.map((p) => ({ ...p }))] }, { transaction });
+    }
 
     // Ítems de la venta + movimientos de inventario (solo los aprobados/facturables)
     for (const line of saleLines) {
@@ -3278,6 +3685,14 @@ async function generateSaleCore(req) {
 
     await transaction.commit();
 
+    if (quickFromStatus) {
+      await audit({
+        tenant_id, user_id: req.user.id, action: 'WORK_ORDER_QUICK_INVOICE',
+        entity: 'work_order', entity_id: order.id,
+        changes: { order_number: order.order_number, from_status: quickFromStatus, document_type, sale_number: sale.sale_number },
+      }).catch(() => {});
+    }
+
     if (excessAdvances.length) {
       setImmediate(() => woPayments.generateMovedAdvanceEntries(excessAdvances, tenant_id, req.user.id));
     }
@@ -3317,10 +3732,15 @@ async function generateSaleCore(req) {
     return reply(201, {
       success: true,
       message: document_type === 'factura' ? 'Factura generada; se está enviando a la DIAN' : 'Remisión generada exitosamente',
-      data: { sale_id: sale.id, sale_number: sale.sale_number, total_amount: sale.total_amount, work_order_status: order.status },
+      data: {
+        sale_id: sale.id, sale_number: sale.sale_number, total_amount: sale.total_amount, work_order_status: order.status,
+        paid_amount: salePaid, balance: woPayments.round2(saleTotalAmount - salePaid), payment_form: sale.payment_form,
+        receipts: checkoutPayments.map(({ payment_id, receipt_number, amount, method }) => ({ payment_id, receipt_number, amount, method })),
+      },
     });
   } catch (error) {
     if (!transaction.finished) await transaction.rollback();
+    if (error.status === 400) return reply(400, { success: false, message: error.message });
     logger.error('Error generando remisión desde OT:', error);
     return reply(500, { success: false, message: 'Error al generar la remisión' });
   }
@@ -3721,6 +4141,7 @@ async function getOrderWithTenant(id, tenant_id) {
       { model: Customer,      as: 'customer' },
       { model: Customer,      as: 'driver', required: false },
       { model: User,          as: 'technician', attributes: ['id', 'first_name', 'last_name', 'phone'] },
+      { model: WorkOrderType, as: 'order_type', required: false },
       { model: WorkOrderItem, as: 'items',
         include: [
           { model: require('../../models/inventory/Product'), as: 'product', attributes: ['id', 'name', 'sku'] },
@@ -3742,13 +4163,13 @@ async function getOrderWithTenant(id, tenant_id) {
     const data = order.toJSON();
     data.checklist_in = rows[0]?.checklist_in || {};
     const tenant = await Tenant.findByPk(tenant_id, {
-      attributes: ['id', 'company_name', 'tax_id', 'phone', 'address', 'email', 'logo_url', 'pdf_config', 'features', 'business_config'],
+      attributes: ['id', 'company_name', 'business_name', 'tax_id', 'phone', 'address', 'email', 'logo_url', 'pdf_config', 'features', 'business_config', 'dian_config'],
     });
     return { order: data, tenant };
   }
 
   const tenant = await Tenant.findByPk(tenant_id, {
-    attributes: ['id', 'company_name', 'tax_id', 'phone', 'address', 'email', 'logo_url', 'pdf_config', 'features', 'business_config'],
+    attributes: ['id', 'company_name', 'business_name', 'tax_id', 'phone', 'address', 'email', 'logo_url', 'pdf_config', 'features', 'business_config', 'dian_config'],
   });
   return { order: null, tenant };
 }
@@ -3785,6 +4206,36 @@ const generatePDF = async (req, res) => {
       };
       pdfBuffer = await generatePaymentReceiptBuffer(order, tenant, paymentData);
       filename  = `recibo-${order.order_number}.pdf`;
+    } else if (type === 'service_order' || type === 'pickup') {
+      // Formato impreso de la empresa (Configuración → Taller → Orden de
+      // servicio impresa). Ver services/workshop/serviceOrderPdf.service.js.
+      const { getServiceOrderPrintSettings } = require('../../services/workshop/serviceOrderPrint.service');
+      const settings = getServiceOrderPrintSettings(tenant);
+      if (!settings.enabled || (type === 'pickup' && !settings.pickup_enabled)) {
+        return res.status(400).json({ success: false, message: 'La empresa no tiene activo este formato (Configuración → Taller).' });
+      }
+      const svc = require('../../services/workshop/serviceOrderPdf.service');
+      if (type === 'pickup') {
+        pdfBuffer = await svc.generatePickupAuthorizationPDFBuffer(order, tenant, {
+          authorizedName: String(req.query.authorized_name || '').slice(0, 120),
+          authorizedDoc: String(req.query.authorized_doc || '').slice(0, 30),
+        });
+        filename = `retiro-${order.order_number}.pdf`;
+      } else {
+        // QR del desprendible: enlace público de la OT (mismo share_token
+        // que el de WhatsApp; se crea si no existe).
+        let shareUrl = null;
+        if (settings.claim_stub) {
+          let token = order.share_token;
+          if (!token) {
+            token = require('crypto').randomUUID();
+            await WorkOrder.update({ share_token: token }, { where: { id: order.id, tenant_id } });
+          }
+          shareUrl = `${process.env.FRONTEND_URL || 'https://tu-app.vercel.app'}/ot/${token}`;
+        }
+        pdfBuffer = await svc.generateServiceOrderPDFBuffer(order, tenant, { shareUrl, hidePrices: req.user.role === 'technician' });
+        filename = `orden-servicio-${order.order_number}.pdf`;
+      }
     } else if (type === 'technician') {
       // Hoja para pegar en el vehículo -- sin ningún valor monetario (ver
       // generateTechSheetPDF en workshopPdfService.js).
@@ -3871,7 +4322,7 @@ const updateChecklist = async (req, res) => {
 const getReport = async (req, res) => {
   try {
     const tenant_id = req.user.tenant_id;
-    const { date_from, date_to, format = 'json' } = req.query;
+    const { date_from, date_to, format = 'json', order_type_id } = req.query;
     // Igual criterio que WorkOrderDetailPage.jsx/WorkOrderPublicPage.jsx/el
     // listado de OT: lo pendiente de aprobación del cliente NO está incluido
     // en total_amount (calcTotals solo suma ítems 'aprobado'). Acá se deja
@@ -3889,11 +4340,13 @@ const getReport = async (req, res) => {
     // OT cerradas con remisión fuera, si están ocultas -- mismo criterio que
     // ventas/dashboard, para que los ingresos cuadren (utils/remisionVisibility.js)
     applyWorkOrderRemisionFilter(req, where);
+    if (order_type_id) where.order_type_id = order_type_id === 'none' ? null : order_type_id;
 
     const orders = await WorkOrder.findAll({
       where,
       attributes: WO_SAFE_ATTRS,
       include: [
+        { model: WorkOrderType, as: 'order_type', attributes: ['id', 'name'], required: false },
         { model: User,          as: 'technician', attributes: ['id', 'first_name', 'last_name'] },
         { model: Customer,      as: 'customer',   attributes: ['id', 'first_name', 'last_name', 'business_name'] },
         { model: Vehicle,       as: 'vehicle',    attributes: ['id', 'plate', 'brand', 'model'] },
@@ -3943,6 +4396,7 @@ const getReport = async (req, res) => {
       return {
         order_number:      o.order_number,
         status:            o.status,
+        order_type:        o.order_type?.name || '',
         customer:          customerName,
         vehicle:           o.vehicle ? `${o.vehicle.brand || ''} ${o.vehicle.model || ''} - ${o.vehicle.plate}`.trim() : '',
         technician:        techName,
@@ -3963,7 +4417,15 @@ const getReport = async (req, res) => {
     });
 
     // Totales
+    const byType = new Map();
+    for (const r of rows) {
+      const key = r.order_type || 'Sin tipo';
+      const t = byType.get(key) || { order_type: key, orders: 0, revenue: 0, parts_cost: 0, net_margin: 0 };
+      t.orders += 1; t.revenue += r.total_amount; t.parts_cost += r.parts_cost; t.net_margin += r.net_margin;
+      byType.set(key, t);
+    }
     const summary = {
+      by_order_type:      [...byType.values()].sort((a, b) => b.orders - a.orders),
       total_orders:       rows.length,
       completed:          rows.filter(r => isClosed(r.status)).length,
       cancelled:          rows.filter(r => r.status === 'cancelado').length,
@@ -4341,4 +4803,4 @@ const sendWhatsApp = async (req, res) => {
 module.exports = {
   // Usados por la integración con Impulsa (services/impulsa/otImport.service.js)
   createWorkOrderCore, createCatalogItem, destroyItemRestoringStock, recalcOrderTotals, workOrderItemTypeForProduct, WorkOrderItemError,
-  list, getById, create, update, setDriver, changeStatus, revertStatus, addItem, updateItem, removeItem, addCombo, updateCombo, removeCombo, generateSale, generateSaleCore, uploadPhotos, deletePhoto, productivity, generatePDF, updateChecklist, getReport, generateShareToken, getPublicOrder, sendWhatsApp, registerPayment, getPaymentHistory, sendQuoteRequest, resendQuoteRequest, applyApprovedItems, respondQuoteRequest, getPendingQuoteNotifications, markQuoteNotificationSeen, markAllQuoteNotificationsSeen, getWorkshopQuotes, listWorkshopQuoteRows, listDiagnosisMarks, addDiagnosisMark, updateDiagnosisMark, removeDiagnosisMark, generateItemsFromMarks, convertQuoteToWorkOrder, quickCreate };
+  list, getById, create, update, setDriver, changeStatus, revertStatus, addItem, updateItem, removeItem, addCombo, updateCombo, removeCombo, generateSale, generateSaleCore, uploadPhotos, deletePhoto, productivity, generatePDF, updateChecklist, getReport, generateShareToken, getPublicOrder, sendWhatsApp, registerPayment, getPaymentHistory, sendQuoteRequest, resendQuoteRequest, applyApprovedItems, registerManualApproval, closeWithoutInvoice, respondQuoteRequest, getPendingQuoteNotifications, markQuoteNotificationSeen, markAllQuoteNotificationsSeen, getWorkshopQuotes, listWorkshopQuoteRows, listDiagnosisMarks, addDiagnosisMark, updateDiagnosisMark, removeDiagnosisMark, generateItemsFromMarks, convertQuoteToWorkOrder, quickCreate };

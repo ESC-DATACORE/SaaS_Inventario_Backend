@@ -105,6 +105,7 @@ const LegalDocumentVersion = require('./legal/LegalDocumentVersion');
 const CustomerConsent = require('./legal/CustomerConsent');
 const WorkshopAppointmentConfig = require('./workshop/WorkshopAppointmentConfig');
 const WorkshopBay = require('./workshop/WorkshopBay');
+const WorkOrderType = require('./workshop/WorkOrderType');
 const WorkshopAppointment = require('./workshop/WorkshopAppointment');
 const CommissionSettlement = require('./workshop/CommissionSettlement');
 const CommissionSettlementItem = require('./workshop/CommissionSettlementItem');
@@ -577,6 +578,10 @@ User.hasMany(Sale, { foreignKey: 'created_by', as: 'created_sales' });
 Sale.belongsTo(User, { foreignKey: 'technician_id', as: 'technician' });
 User.hasMany(Sale, { foreignKey: 'technician_id', as: 'technician_sales' });
 
+// Vendedor (comisión por facturación)
+Sale.belongsTo(User, { foreignKey: 'seller_id', as: 'seller' });
+User.hasMany(Sale, { foreignKey: 'seller_id', as: 'seller_sales' });
+
 Sale.hasMany(SaleItem, { foreignKey: 'sale_id', as: 'items' });
 SaleItem.belongsTo(Sale, { foreignKey: 'sale_id', as: 'sale' });
 
@@ -707,6 +712,8 @@ User.hasMany(WorkOrder, { foreignKey: 'technician_id', as: 'work_orders_assigned
 
 // WorkOrder ↔ User (creador)
 WorkOrder.belongsTo(User, { foreignKey: 'created_by', as: 'creator_wo' });
+// WorkOrder ↔ User (vendedor/asesor, se copia a la venta)
+WorkOrder.belongsTo(User, { foreignKey: 'seller_id', as: 'seller' });
 
 // WorkOrder ↔ Warehouse
 WorkOrder.belongsTo(Warehouse, { foreignKey: 'warehouse_id', as: 'warehouse' });
@@ -737,6 +744,9 @@ WorkshopBay.belongsTo(Branch, { foreignKey: 'branch_id', as: 'branch' });
 Branch.hasMany(WorkshopBay, { foreignKey: 'branch_id', as: 'workshop_bays' });
 WorkOrder.belongsTo(WorkshopBay, { foreignKey: 'bay_id', as: 'bay' });
 WorkshopBay.hasMany(WorkOrder, { foreignKey: 'bay_id', as: 'work_orders' });
+// Tipo de orden (segmentación; garantías sin factura)
+WorkOrder.belongsTo(WorkOrderType, { foreignKey: 'order_type_id', as: 'order_type' });
+WorkOrderType.hasMany(WorkOrder, { foreignKey: 'order_type_id', as: 'work_orders' });
 
 // WorkshopAppointmentConfig ↔ Branch
 WorkshopAppointmentConfig.belongsTo(Branch, { foreignKey: 'branch_id', as: 'branch' });
@@ -1351,6 +1361,7 @@ module.exports = {
   WorkOrderQuoteRequest,
   WorkshopAppointmentConfig,
   WorkshopBay,
+  WorkOrderType,
   WorkshopAppointment,
   CommissionCategory,
   TechnicianCommissionRate,

@@ -144,6 +144,10 @@ const updateTenantConfig = async (req, res) => {
       updates.business_config = { ...(tenant.business_config || {}), ...business_config };
       // Tipos de vehículo que atiende la empresa (constants/vehicleTypes.js):
       // filtran el tipo y el catálogo de marcas/líneas al crear vehículos.
+      if (business_config && 'service_order_print' in business_config) {
+        const { sanitizeServiceOrderPrint } = require('../services/workshop/serviceOrderPrint.service');
+        updates.business_config.service_order_print = sanitizeServiceOrderPrint(business_config.service_order_print) || {};
+      }
       if (business_config && 'vehicle_types' in business_config) {
         const { sanitizeVehicleTypes } = require('../constants/vehicleTypes');
         updates.business_config.vehicle_types = sanitizeVehicleTypes(business_config.vehicle_types) || [];

@@ -57,6 +57,15 @@ const WorkOrderQuoteRequest = sequelize.define('WorkOrderQuoteRequest', {
     type: DataTypes.DATE,
     allowNull: true,
   },
+  // Aprobación registrada por el operador (migración 2026121804). NULL = la
+  // respondió el cliente por el enlace público.
+  approval_channel: {
+    type: DataTypes.STRING(20),
+    allowNull: true,
+    validate: { isIn: [['presencial', 'telefono', 'whatsapp', 'correo', 'otro']] },
+  },
+  approval_notes: { type: DataTypes.TEXT, allowNull: true },
+  registered_by: { type: DataTypes.UUID, allowNull: true },
 }, {
   tableName: 'work_order_quote_requests',
   timestamps: true,

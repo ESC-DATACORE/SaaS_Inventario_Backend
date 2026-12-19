@@ -2159,6 +2159,51 @@ async function generateInternalConsumptionEntry(consumption, tenantId, userId, o
 }
 
 /**
+ * Cierre sin factura de una OT cuyo tipo de orden no factura (ej. garantía):
+ * los repuestos consumidos salen del inventario contra la cuenta del tipo de
+ * orden — gasto de garantías, o cuenta por cobrar a la ensambladora con su
+ * tercero. Sin cuenta en el tipo, se usa la del consumo interno. La mano de
+ * obra no tiene costo aquí (se paga por nómina/comisiones).
+ *
+ * @param {object} order - WorkOrder (id, order_number, closed_at)
+ * @param {object} type - WorkOrderType (name, cost_account_id, cost_third_party_id)
+ * @param {number} totalCost - costo de los repuestos (movimientos de inventario)
+ */
+async function generateWorkOrderInternalCloseEntry(order, type, totalCost, tenantId, userId, { branchId = null, ...options } = {}) {
+  return safeAutoGenerate(async () => {
+    const t = await sequelize.transaction();
+    try {
+      const cost = Math.round(Number(totalCost || 0) * 100) / 100;
+      if (cost <= 0) { await t.rollback(); return null; }
+      const inventoryAccount = await getMappedAccountId(tenantId, 'purchase_inventory', t);
+      const costAccount = type.cost_account_id || await getMappedAccountId(tenantId, 'internal_consumption_expense', t);
+
+      const entry = await createDraftEntry(
+        tenantId,
+        {
+          branchId,
+          entryDate: order.closed_at || new Date(),
+          sourceType: 'work_order_internal_close',
+          sourceId: order.id,
+          description: `OT ${order.order_number} (${type.name}) cerrada sin factura`,
+          lines: [
+            { account_id: costAccount, debit: cost, credit: 0, description: `Repuestos OT ${order.order_number} — ${type.name}`, third_party_id: type.cost_third_party_id || null },
+            { account_id: inventoryAccount, debit: 0, credit: cost, description: `Salida de inventario OT ${order.order_number}` },
+          ],
+          createdBy: userId,
+        },
+        t
+      );
+      await t.commit();
+      return entry;
+    } catch (error) {
+      await t.rollback();
+      throw error;
+    }
+  }, `cierre sin factura OT ${order.id}`, options);
+}
+
+/**
  * Genera los comprobantes contables en borrador de un periodo de nómina ya
  * emitido (todos los Documentos Soporte de Pago de Nómina Electrónica
  * aceptados por la DIAN -- ver submitPayrollPeriod en
@@ -2288,6 +2333,7 @@ module.exports = {
   generatePaymentEntry,
   generateWorkOrderPaymentEntry,
   generateWorkOrderPaymentReopenEntry,
+  generateWorkOrderInternalCloseEntry,
   generatePurchaseEntry,
   generatePurchasePaymentEntry,
   generateExpenseEntry,

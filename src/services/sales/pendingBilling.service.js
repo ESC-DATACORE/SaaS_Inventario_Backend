@@ -22,7 +22,14 @@
 
 const { Op, fn, col } = require('sequelize');
 const logger = require('../../config/logger');
-const { Sale, SaleItem, WorkOrder, WorkOrderItem, Customer, Vehicle, User, Tenant } = require('../../models');
+const { Sale, SaleItem, WorkOrder, WorkOrderItem, WorkOrderType, Customer, Vehicle, User, Tenant } = require('../../models');
+
+// Las OT de un tipo de orden que no factura (ej. garantía) nunca quedan
+// "pendientes por facturar": se cierran sin factura.
+async function invoiceableTypeWhere(tenantId) {
+  const ids = (await WorkOrderType.findAll({ where: { tenant_id: tenantId, generates_invoice: false }, attributes: ['id'], raw: true })).map((t) => t.id);
+  return ids.length ? { [Op.and]: [{ [Op.or]: [{ order_type_id: null }, { order_type_id: { [Op.notIn]: ids } }] }] } : {};
+}
 const invoicing = require('./remisionInvoicing.service');
 const { isRemisionHidingEnabled } = require('../../utils/remisionVisibility');
 // OT con conductor distinto al propietario se facturan al conductor.
@@ -127,8 +134,9 @@ async function listPendingForCustomer({ tenantId, customerId, branchId = null })
   if (!customer) throw httpError(404, 'Cliente no encontrado');
 
   const branchOf = await orderBranchResolver(tenantId, branchId);
+  const typeWhere = await invoiceableTypeWhere(tenantId);
   const orders = await loadOrders({
-    tenant_id: tenantId, ...billedToWhere(customerId), sale_id: null, status: { [Op.in]: OT_BILLABLE_STATUSES },
+    tenant_id: tenantId, ...billedToWhere(customerId), sale_id: null, status: { [Op.in]: OT_BILLABLE_STATUSES }, ...typeWhere,
   });
   const workOrders = [];
   for (const o of orders) {
@@ -184,7 +192,7 @@ async function listPendingForCustomer({ tenantId, customerId, branchId = null })
   }
 
   const openOrders = await loadOrders({
-    tenant_id: tenantId, ...billedToWhere(customerId), sale_id: null, status: { [Op.in]: OT_OPEN_STATUSES },
+    tenant_id: tenantId, ...billedToWhere(customerId), sale_id: null, status: { [Op.in]: OT_OPEN_STATUSES }, ...typeWhere,
   });
   const openWorkOrders = openOrders.map((o) => ({
     id: o.id,
@@ -208,12 +216,14 @@ async function listPendingForCustomer({ tenantId, customerId, branchId = null })
 
 // ── Clientes con pendientes (pantalla "Pendientes por facturar") ─────────
 async function listCustomersWithPending({ tenantId }) {
+  const typeWhere = await invoiceableTypeWhere(tenantId);
   const [orderRows, saleRows] = await Promise.all([
     // Sin GROUP BY: el cliente a facturar es el conductor si lo hay (se agrupa abajo).
     WorkOrder.findAll({
       where: {
         tenant_id: tenantId, sale_id: null, status: { [Op.in]: OT_BILLABLE_STATUSES },
         [Op.or]: [{ customer_id: { [Op.ne]: null } }, { driver_customer_id: { [Op.ne]: null } }],
+        ...typeWhere,
       },
       attributes: ['customer_id', 'driver_customer_id', 'total_amount'],
       raw: true,
