@@ -53,6 +53,7 @@ Product.hasMany(InventoryMovement, { foreignKey: 'product_id', as: 'movements' }
 
 // InventoryMovement - Warehouse (N:1)
 InventoryMovement.belongsTo(Warehouse, { foreignKey: 'warehouse_id', as: 'warehouse' });
+InventoryAdjustment.belongsTo(Warehouse, { foreignKey: 'warehouse_id', as: 'warehouse', constraints: false });
 Warehouse.hasMany(InventoryMovement, { foreignKey: 'warehouse_id', as: 'movements' });
 
 // InventoryAdjustment - InventoryAdjustmentItem (1:N)

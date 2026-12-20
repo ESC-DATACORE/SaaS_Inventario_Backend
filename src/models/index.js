@@ -374,6 +374,8 @@ InventoryMovement.belongsTo(User, { foreignKey: 'user_id', as: 'user' });
 User.hasMany(InventoryMovement, { foreignKey: 'user_id', as: 'movements' });
 
 InventoryAdjustment.belongsTo(User, { foreignKey: 'user_id', as: 'user' });
+InventoryAdjustment.belongsTo(User, { foreignKey: 'confirmed_by', as: 'confirmer', constraints: false });
+InventoryAdjustment.belongsTo(User, { foreignKey: 'cancelled_by', as: 'canceller', constraints: false });
 User.hasMany(InventoryAdjustment, { foreignKey: 'user_id', as: 'adjustments' });
 
 PhysicalCount.belongsTo(User, { foreignKey: 'generated_by', as: 'generated_by_user' });

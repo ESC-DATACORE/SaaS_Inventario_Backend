@@ -153,3 +153,4 @@ datos_dian.json
 
 # Documentos firmados de autorizaciones (desarrollo local, datos personales)
 private_uploads/
+scripts_zm_inventory_spi.cjs

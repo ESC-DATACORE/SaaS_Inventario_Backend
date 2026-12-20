@@ -8,6 +8,20 @@ const { markProductsForAlertCheck } = require('../../middleware/autoCheckAlerts.
 const { resolveUnitCost } = require('../../utils/costResolver');
 const { registerPurchaseCost } = require('../../services/inventory/purchaseCost.service');
 
+// Bodega (y su sede) y usuarios del ajuste: para listado y detalle. Lazy para
+// no crear un ciclo de require con models/index.
+function headerIncludes() {
+  const { User, Warehouse, Branch } = require('../../models');
+  const userAttrs = ['id', 'first_name', 'last_name', 'email'];
+  return [
+    { model: Warehouse, as: 'warehouse', attributes: ['id', 'name'], required: false,
+      include: [{ model: Branch, as: 'branch', attributes: ['id', 'name'], required: false }] },
+    { model: User, as: 'user', attributes: userAttrs, required: false },
+    { model: User, as: 'confirmer', attributes: userAttrs, required: false },
+    { model: User, as: 'canceller', attributes: userAttrs, required: false },
+  ];
+}
+
 /**
  * Obtener todos los ajustes con filtros y paginación
  */
@@ -95,8 +109,10 @@ const getAdjustments = async (req, res) => {
               attributes: ['id', 'name', 'sku']
             }
           ]
-        }
+        },
+        ...headerIncludes(),
       ],
+      distinct: true,
       order: [[sort_by, sort_order.toUpperCase()]],
       limit: parseInt(limit),
       offset: parseInt(offset)
@@ -173,8 +189,10 @@ const getAdjustmentById = async (req, res) => {
               attributes: ['id', 'name', 'sku', 'current_stock']
             }
           ]
-        }
-      ]
+        },
+        ...headerIncludes(),
+      ],
+      order: [[{ model: InventoryAdjustmentItem, as: 'items' }, 'created_at', 'ASC']],
     });
 
     if (!adjustment) {
@@ -186,6 +204,18 @@ const getAdjustmentById = async (req, res) => {
 
     // Calcular totales
     const adj = adjustment.toJSON();
+
+    // Asiento contable y toma física de origen (si los hay)
+    const { JournalEntry, PhysicalCount } = require('../../models');
+    const entry = await JournalEntry.findOne({
+      where: { tenant_id, source_type: 'inventory_adjustment', source_id: adj.id, status: { [Op.ne]: 'voided' } },
+      attributes: ['id', 'entry_number', 'entry_date', 'status', 'total_debit'],
+      order: [['created_at', 'DESC']],
+    });
+    adj.journal_entry = entry ? entry.toJSON() : null;
+    adj.physical_count = adj.physical_count_id
+      ? await PhysicalCount.findOne({ where: { id: adj.physical_count_id, tenant_id }, attributes: ['id', 'count_number'] })
+      : null;
     const totalQuantity = adj.items.reduce((sum, item) => sum + parseFloat(item.quantity), 0);
     const totalCost = adj.items.reduce((sum, item) => sum + parseFloat(item.total_cost), 0);
 
@@ -634,7 +664,9 @@ async function confirmAdjustmentCore({ tenant_id, user_id, adjustment_id }, tran
 
     // Actualizar estado del ajuste
     await adjustment.update({
-      status: 'confirmed'
+      status: 'confirmed',
+      confirmed_at: new Date(),
+      confirmed_by: user_id,
     }, { transaction: t });
 
     if (ownsTransaction) await t.commit();
@@ -779,7 +811,9 @@ const cancelAdjustment = async (req, res) => {
     }
 
     await adjustment.update({
-      status: 'cancelled'
+      status: 'cancelled',
+      cancelled_at: new Date(),
+      cancelled_by: req.user.id,
     });
 
     res.json({

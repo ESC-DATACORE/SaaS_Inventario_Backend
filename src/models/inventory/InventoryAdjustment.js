@@ -71,6 +71,11 @@ const InventoryAdjustment = sequelize.define('InventoryAdjustment', {
     allowNull: true,
     comment: 'Sesión de conteo físico que generó este ajuste (entrada o salida), si aplica'
   },
+  // Quién y cuándo se confirmó / canceló (migración 2026122001).
+  confirmed_at: { type: DataTypes.DATE, allowNull: true },
+  confirmed_by: { type: DataTypes.UUID, allowNull: true },
+  cancelled_at: { type: DataTypes.DATE, allowNull: true },
+  cancelled_by: { type: DataTypes.UUID, allowNull: true },
   created_at: {
     type: DataTypes.DATE,
     defaultValue: DataTypes.NOW
