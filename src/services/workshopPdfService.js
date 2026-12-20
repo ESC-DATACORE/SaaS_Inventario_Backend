@@ -437,6 +437,7 @@ const generateIntakeForm = async (res, order, tenant) => {
       ['Email',    c.email || '—'],
       // Conductor distinto al propietario: a su nombre sale el documento.
       ...(order.driver_customer_id && order.driver ? [['Conductor', `${order.driver.business_name || `${order.driver.first_name || ''} ${order.driver.last_name || ''}`.trim()}${order.driver.tax_id ? ` · ${order.driver.tax_id}` : ''}`]] : []),
+      ...(order.bill_to_customer_id && order.bill_to ? [['Se cobra a', `${order.bill_to.business_name || `${order.bill_to.first_name || ''} ${order.bill_to.last_name || ''}`.trim()}${order.warranty_claim_number ? ` · Reclamación ${order.warranty_claim_number}` : ''}`]] : []),
     ].forEach(([lbl, val], i) => {
       const ry = y + 20 + i * 15;
       doc.font('Helvetica').fontSize(7.5).fillColor(C.gray).text(lbl, cx + 10, ry, { width: 60 });

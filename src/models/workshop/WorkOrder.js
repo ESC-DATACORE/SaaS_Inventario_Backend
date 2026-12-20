@@ -239,6 +239,11 @@ const WorkOrder = sequelize.define('WorkOrder', {
     references: { model: 'work_order_types', key: 'id' },
     onDelete: 'SET NULL'
   },
+  // Tercero que paga la OT (copiado del tipo de orden, migración 2026122002):
+  // garantía de la ensambladora, aseguradora... NULL = paga el cliente/conductor.
+  bill_to_customer_id: { type: DataTypes.UUID, allowNull: true },
+  // Número de reclamación de la garantía (opcional). Va en la remisión y en la factura.
+  warranty_claim_number: { type: DataTypes.STRING(60), allowNull: true },
   bay_id: {
     type: DataTypes.UUID,
     allowNull: true,

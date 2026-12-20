@@ -308,13 +308,16 @@ async function consolidateRemisiones({ saleIds, tenantId, userId, notes }) {
   // cada línea, para que el cliente sepa a qué vehículo/orden corresponde.
   const orders = await WorkOrder.findAll({
     where: { tenant_id: tenantId, sale_id: { [Op.in]: ids } },
-    attributes: ['sale_id', 'order_number'],
+    attributes: ['sale_id', 'order_number', 'warranty_claim_number'],
   });
   const orderBySale = new Map(orders.map((o) => [o.sale_id, o.order_number]));
+  // Número de reclamación de garantía (OT cobradas a la ensambladora).
+  const claimBySale = new Map(orders.filter((o) => o.warranty_claim_number).map((o) => [o.sale_id, o.warranty_claim_number]));
   const originOf = (r) => [
     `Remisión ${r.sale_number}`,
     orderBySale.get(r.id) ? (/^OT/i.test(orderBySale.get(r.id)) ? orderBySale.get(r.id) : `OT ${orderBySale.get(r.id)}`) : null,
     r.vehicle_plate ? `Placa ${r.vehicle_plate}` : null,
+    claimBySale.get(r.id) ? `Reclamación ${claimBySale.get(r.id)}` : null,
   ].filter(Boolean).join(' · ');
   const defaultNotes = `Factura de las remisiones: ${remisiones.map((r) => originOf(r).replace(/^Remisión /, '')).join('; ')}`;
   // Vehículo y técnico de la factura solo si son los mismos en todas.

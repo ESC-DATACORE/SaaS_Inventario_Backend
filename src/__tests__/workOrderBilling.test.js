@@ -22,11 +22,19 @@ describe('workOrderBilling', () => {
     expect(billingCustomerId(null)).toBeNull();
   });
 
-  it('where: OT del conductor o del propietario sin conductor', () => {
+  it('factura al tercero del tipo de orden (garantía SYM) antes que al conductor o al propietario', () => {
+    const sym = { id: 'sym' };
+    const order = { customer_id: 'owner', driver_customer_id: 'driver', bill_to_customer_id: 'sym', customer: owner, driver, bill_to: sym };
+    expect(billingCustomerId(order)).toBe('sym');
+    expect(billingCustomer(order)).toBe(sym);
+  });
+
+  it('where: OT del tercero, o del conductor sin tercero, o del propietario sin ninguno', () => {
     expect(billedToWhere('c1')).toEqual({
       [Op.or]: [
-        { driver_customer_id: 'c1' },
-        { driver_customer_id: null, customer_id: 'c1' },
+        { bill_to_customer_id: 'c1' },
+        { bill_to_customer_id: null, driver_customer_id: 'c1' },
+        { bill_to_customer_id: null, driver_customer_id: null, customer_id: 'c1' },
       ],
     });
   });

@@ -93,7 +93,7 @@ const WO_SAFE_ATTRS = [
   'created_by','created_at','updated_at','share_token','bay_id','status_changed_at','closed_at',
   'driver_customer_id',
   'external_source','external_id','external_status','external_synced_at',
-  'order_type_id','seller_id',
+  'order_type_id','seller_id','bill_to_customer_id','warranty_claim_number',
 ];
 
 // Include para cargar el técnico responsable de cada ítem
@@ -278,6 +278,7 @@ const list = async (req, res) => {
         { model: Vehicle,  as: 'vehicle',    attributes: ['id', 'plate', 'brand', 'model', 'year', 'color', 'vehicle_type', 'meter_unit'] },
         { model: Customer, as: 'customer',   attributes: ['id', 'first_name', 'last_name', 'business_name', 'phone'] },
         { model: Customer, as: 'driver',     attributes: ['id', 'first_name', 'last_name', 'business_name', 'phone'], required: false },
+        { model: Customer, as: 'bill_to', attributes: ['id', 'first_name', 'last_name', 'business_name', 'tax_id'], required: false },
         { model: User,     as: 'technician', attributes: ['id', 'first_name', 'last_name'] },
         { model: WorkOrderType, as: 'order_type', attributes: ['id', 'name', 'color', 'generates_invoice'], required: false },
         WAREHOUSE_BRANCH_INCLUDE,
@@ -329,6 +330,7 @@ const getById = async (req, res) => {
         { model: Vehicle,  as: 'vehicle' },
         { model: Customer, as: 'customer' },
         { model: Customer, as: 'driver', required: false },
+        { model: Customer, as: 'bill_to', required: false },
         { model: User,     as: 'technician', attributes: ['id', 'first_name', 'last_name', 'phone'] },
         { model: User,     as: 'creator_wo', attributes: ['id', 'first_name', 'last_name'] },
         WAREHOUSE_BRANCH_INCLUDE,
@@ -424,6 +426,15 @@ async function resolveOrderTypeId(tenant_id, value, transaction, currentId = nul
   return type.id;
 }
 
+// Tercero que paga según el tipo de orden (null = paga el cliente/conductor).
+async function orderTypeBillTo(tenant_id, typeId, transaction) {
+  if (!typeId) return null;
+  const type = await WorkOrderType.findOne({ where: { id: typeId, tenant_id }, attributes: ['bill_to_customer_id'], transaction });
+  return type?.bill_to_customer_id || null;
+}
+
+const cleanClaimNumber = (v) => (v === undefined ? undefined : (String(v || '').trim().slice(0, 60) || null));
+
 /**
  * Crea la OT dentro de `transaction` (no hace commit). Asume que vehicle_id y
  * customer_id ya fueron validados por el llamador.
@@ -476,14 +487,17 @@ async function createWorkOrderCore({ tenant_id, user_id, branch_id, data, transa
     tenant_id, driverId: data.driver_customer_id, customerId: sanitizedCustomerId, transaction,
   });
 
+  const orderTypeId = (await resolveOrderTypeId(tenant_id, data.order_type_id, transaction)) ?? null;
   return WorkOrder.create({
     tenant_id, order_number, vehicle_id,
     customer_id: sanitizedCustomerId,
+    bill_to_customer_id: await orderTypeBillTo(tenant_id, orderTypeId, transaction),
+    warranty_claim_number: cleanClaimNumber(data.warranty_claim_number) ?? null,
     driver_customer_id: driverCustomerId,
     technician_id: sanitizedTechnicianId,
     warehouse_id: sanitizedWarehouseId,
     bay_id: bayId,
-    order_type_id: (await resolveOrderTypeId(tenant_id, data.order_type_id, transaction)) ?? null,
+    order_type_id: orderTypeId,
     // Vendedor (comisión por facturación): por defecto quien crea la OT.
     seller_id: (await resolveSellerId(tenant_id, data.seller_id, transaction)) || user_id,
     mileage_in, problem_description, notes,
@@ -541,6 +555,7 @@ async function finishWorkOrderCreation({ order, tenant_id, user_id, opportunity_
       { model: Vehicle,  as: 'vehicle' },
       { model: Customer, as: 'customer' },
       { model: Customer, as: 'driver', required: false },
+      { model: Customer, as: 'bill_to', required: false },
       { model: User,     as: 'technician', attributes: ['id', 'first_name', 'last_name'] },
     ],
   });
@@ -947,6 +962,14 @@ const update = async (req, res) => {
   try {
     const order = await WorkOrder.findOne({ where: { id: req.params.id, tenant_id: req.user.tenant_id } });
     if (!order) return res.status(404).json({ success: false, message: 'Orden no encontrada' });
+    // El número de reclamación de la garantía se puede poner hasta que la OT
+    // tenga documento, aunque ya esté Lista (suele llegar de la ensambladora al final).
+    const bodyKeys = Object.keys(req.body || {});
+    if (bodyKeys.length === 1 && bodyKeys[0] === 'warranty_claim_number') {
+      if (order.sale_id) return res.status(400).json({ success: false, message: 'La OT ya tiene documento: el número de reclamación ya no se puede cambiar' });
+      await order.update({ warranty_claim_number: cleanClaimNumber(req.body.warranty_claim_number) });
+      return res.json({ success: true, data: { id: order.id, warranty_claim_number: order.warranty_claim_number } });
+    }
     if (LOCKED_STATUSES.includes(order.status))
       return res.status(400).json({ success: false, message: 'No se puede editar una OT bloqueada — un administrador debe reversar el estado primero' });
 
@@ -959,9 +982,17 @@ const update = async (req, res) => {
     const sellerPatch = seller_id !== undefined
       ? { seller_id: await resolveSellerId(req.user.tenant_id, seller_id) }
       : {};
-    const orderTypePatch = order_type_id !== undefined
-      ? { order_type_id: await resolveOrderTypeId(req.user.tenant_id, order_type_id, undefined, order.order_type_id) }
-      : {};
+    let orderTypePatch = {};
+    if (order_type_id !== undefined) {
+      const newTypeId = await resolveOrderTypeId(req.user.tenant_id, order_type_id, undefined, order.order_type_id);
+      orderTypePatch = { order_type_id: newTypeId };
+      // Cambiar de tipo cambia a quién se cobra (ej. pasa a garantía SYM o vuelve al cliente).
+      if ((newTypeId || null) !== (order.order_type_id || null)) {
+        if (order.sale_id) return res.status(400).json({ success: false, message: 'La OT ya tiene documento: no se puede cambiar el tipo de orden' });
+        orderTypePatch.bill_to_customer_id = await orderTypeBillTo(req.user.tenant_id, newTypeId);
+      }
+    }
+    if (req.body.warranty_claim_number !== undefined) orderTypePatch.warranty_claim_number = cleanClaimNumber(req.body.warranty_claim_number);
 
     // El cliente es obligatorio (ver create) -- si se envía explícitamente
     // vacío al editar, no se permite dejar la OT sin cliente.
@@ -1062,6 +1093,42 @@ const setDriver = async (req, res) => {
     if (error.status) return res.status(error.status).json({ success: false, message: error.message });
     logger.error('Error cambiando conductor de la OT:', error);
     res.status(500).json({ success: false, message: 'Error al cambiar el conductor' });
+  }
+};
+
+// PATCH /work-orders/:id/bill-to { bill_to_customer_id | null }
+// Tercero que paga la OT (garantía de la ensambladora, aseguradora...). Lo
+// propone el tipo de orden, pero se puede escoger o quitar en cada OT hasta
+// que tenga documento. La OT sigue siendo del propietario (customer_id): el
+// historial del vehículo y del cliente no cambia; solo el documento sale a
+// nombre del tercero.
+const setBillTo = async (req, res) => {
+  try {
+    const tenant_id = req.user.tenant_id;
+    const order = await WorkOrder.findOne({ where: { id: req.params.id, tenant_id } });
+    if (!order) return res.status(404).json({ success: false, message: 'Orden no encontrada' });
+    if (order.sale_id) {
+      return res.status(400).json({ success: false, message: 'La OT ya tiene documento generado: ya no se puede cambiar a quién se cobra' });
+    }
+    if (order.status === 'cancelado') return res.status(400).json({ success: false, message: 'La OT está cancelada' });
+    const wanted = req.body?.bill_to_customer_id || null;
+    if (wanted && String(wanted) === String(order.customer_id) && !order.driver_customer_id) {
+      return res.status(400).json({ success: false, message: 'Ese cliente ya es el propietario: no hace falta cobrarle como tercero' });
+    }
+    const billTo = wanted ? await Customer.findOne({ where: { id: wanted, tenant_id } }) : null;
+    if (wanted && !billTo) return res.status(400).json({ success: false, message: 'El tercero seleccionado no existe' });
+    const previous = order.bill_to_customer_id || null;
+    await order.update({ bill_to_customer_id: billTo ? billTo.id : null });
+    if (previous !== (billTo ? billTo.id : null)) {
+      setImmediate(() => audit({
+        tenant_id, user_id: req.user.id, action: 'WORK_ORDER_BILL_TO_CHANGED', entity: 'work_order', entity_id: order.id,
+        changes: { bill_to_customer_id: { from: previous, to: billTo ? billTo.id : null } }, req,
+      }));
+    }
+    res.json({ success: true, data: { bill_to_customer_id: billTo ? billTo.id : null, bill_to: billTo } });
+  } catch (error) {
+    logger.error('Error cambiando a quién se cobra la OT:', error);
+    res.status(500).json({ success: false, message: 'Error al cambiar a quién se cobra' });
   }
 };
 
@@ -1223,6 +1290,7 @@ const changeStatus = async (req, res) => {
         { model: Vehicle,  as: 'vehicle' },
         { model: Customer, as: 'customer' },
         { model: Customer, as: 'driver', required: false },
+        { model: Customer, as: 'bill_to', required: false },
         { model: User,     as: 'technician', attributes: ['id', 'first_name', 'last_name', 'phone'] },
         { model: User,     as: 'creator_wo', attributes: ['id', 'first_name', 'last_name'] },
         { model: Warehouse,as: 'warehouse',  attributes: ['id', 'name'] },
@@ -1464,6 +1532,7 @@ const revertStatus = async (req, res) => {
         { model: Vehicle,  as: 'vehicle' },
         { model: Customer, as: 'customer' },
         { model: Customer, as: 'driver', required: false },
+        { model: Customer, as: 'bill_to', required: false },
         { model: User,     as: 'technician', attributes: ['id', 'first_name', 'last_name', 'phone'] },
         { model: User,     as: 'creator_wo', attributes: ['id', 'first_name', 'last_name'] },
         { model: Warehouse,as: 'warehouse',  attributes: ['id', 'name'] },
@@ -3207,6 +3276,7 @@ async function generateSaleCore(req) {
         { model: Vehicle,       as: 'vehicle' },
         { model: Customer,      as: 'customer' },
         { model: Customer,      as: 'driver', required: false },
+        { model: Customer, as: 'bill_to', required: false },
         { model: User,          as: 'technician', attributes: ['id', 'first_name', 'last_name'], required: false },
       ],
       transaction,
@@ -3518,7 +3588,13 @@ async function generateSaleCore(req) {
       }),
       payment_history:  [...transferredPayments, ...checkoutPayments],
       dian_status:      document_type === 'factura' ? 'pending' : 'not_applicable',
-      notes: `Generada desde OT ${order.order_number}${order.work_performed ? '. ' + order.work_performed : ''}`.trim(),
+      notes: [
+        `Generada desde OT ${order.order_number}`,
+        // Cobro a un tercero (garantía de ensambladora): quién trajo el vehículo y el reclamo.
+        order.bill_to_customer_id ? `Vehículo de ${[order.customer?.business_name || [order.customer?.first_name, order.customer?.last_name].filter(Boolean).join(' ')].filter(Boolean).join('') || 'cliente'}` : null,
+        order.bill_to_customer_id && order.driver_customer_id && order.driver ? `Lo trae ${order.driver.business_name || [order.driver.first_name, order.driver.last_name].filter(Boolean).join(' ')}` : null,
+        order.warranty_claim_number ? `Reclamación N° ${order.warranty_claim_number}` : null,
+      ].filter(Boolean).join(' · ') + (order.work_performed ? '. ' + order.work_performed : ''),
       created_by: req.user.id,
       retefuente_rate:   retentions.retefuente.rate,
       retefuente_amount: retentions.retefuente.amount,
@@ -4140,6 +4216,7 @@ async function getOrderWithTenant(id, tenant_id) {
       { model: Vehicle,       as: 'vehicle' },
       { model: Customer,      as: 'customer' },
       { model: Customer,      as: 'driver', required: false },
+      { model: Customer, as: 'bill_to', required: false },
       { model: User,          as: 'technician', attributes: ['id', 'first_name', 'last_name', 'phone'] },
       { model: WorkOrderType, as: 'order_type', required: false },
       { model: WorkOrderItem, as: 'items',
@@ -4803,4 +4880,4 @@ const sendWhatsApp = async (req, res) => {
 module.exports = {
   // Usados por la integración con Impulsa (services/impulsa/otImport.service.js)
   createWorkOrderCore, createCatalogItem, destroyItemRestoringStock, recalcOrderTotals, workOrderItemTypeForProduct, WorkOrderItemError,
-  list, getById, create, update, setDriver, changeStatus, revertStatus, addItem, updateItem, removeItem, addCombo, updateCombo, removeCombo, generateSale, generateSaleCore, uploadPhotos, deletePhoto, productivity, generatePDF, updateChecklist, getReport, generateShareToken, getPublicOrder, sendWhatsApp, registerPayment, getPaymentHistory, sendQuoteRequest, resendQuoteRequest, applyApprovedItems, registerManualApproval, closeWithoutInvoice, respondQuoteRequest, getPendingQuoteNotifications, markQuoteNotificationSeen, markAllQuoteNotificationsSeen, getWorkshopQuotes, listWorkshopQuoteRows, listDiagnosisMarks, addDiagnosisMark, updateDiagnosisMark, removeDiagnosisMark, generateItemsFromMarks, convertQuoteToWorkOrder, quickCreate };
+  list, getById, create, update, setDriver, setBillTo, changeStatus, revertStatus, addItem, updateItem, removeItem, addCombo, updateCombo, removeCombo, generateSale, generateSaleCore, uploadPhotos, deletePhoto, productivity, generatePDF, updateChecklist, getReport, generateShareToken, getPublicOrder, sendWhatsApp, registerPayment, getPaymentHistory, sendQuoteRequest, resendQuoteRequest, applyApprovedItems, registerManualApproval, closeWithoutInvoice, respondQuoteRequest, getPendingQuoteNotifications, markQuoteNotificationSeen, markAllQuoteNotificationsSeen, getWorkshopQuotes, listWorkshopQuoteRows, listDiagnosisMarks, addDiagnosisMark, updateDiagnosisMark, removeDiagnosisMark, generateItemsFromMarks, convertQuoteToWorkOrder, quickCreate };
