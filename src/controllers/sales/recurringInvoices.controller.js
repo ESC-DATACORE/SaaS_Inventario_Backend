@@ -4,6 +4,15 @@ const { RecurringInvoice, RecurringInvoiceRun, Customer, Sale, Product } = requi
 const svc = require('../../services/sales/recurringInvoices.service');
 const audit = require('../../utils/audit');
 const logger = require('../../config/logger');
+const { Op } = require('sequelize');
+const { resolveBranchFilter } = require('../../utils/branchFilter');
+
+// Contratos de la sede (o sin sede, de toda la empresa) para quien no ve
+// todas las sedes; admin sin sedes asignadas: filtro opcional ?branch_id=.
+const branchScope = (req) => {
+  const b = resolveBranchFilter(req);
+  return b ? { [Op.or]: [{ branch_id: b }, { branch_id: null }] } : {};
+};
 
 const fail = (res, error, message) => {
   if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
@@ -66,7 +75,7 @@ async function contractData(tenantId, body, current = null) {
 // GET /api/sales/recurring
 exports.list = async (req, res) => {
   try {
-    const where = { tenant_id: req.tenant_id };
+    const where = { tenant_id: req.tenant_id, ...branchScope(req) };
     if (req.query.status) where.status = req.query.status;
     const rows = await RecurringInvoice.findAll({ where, order: [['status', 'ASC'], ['next_run_date', 'ASC']] });
     const customers = rows.length ? await Customer.findAll({ where: { id: rows.map((r) => r.customer_id) }, attributes: ['id', 'first_name', 'last_name', 'business_name', 'tax_id'] }) : [];
@@ -90,7 +99,7 @@ exports.list = async (req, res) => {
 exports.preview = async (req, res) => {
   try {
     const month = /^\d{4}-\d{2}$/.test(req.query.month || '') ? req.query.month : svc.colombiaToday().slice(0, 7);
-    const rows = await RecurringInvoice.findAll({ where: { tenant_id: req.tenant_id, status: 'active' } });
+    const rows = await RecurringInvoice.findAll({ where: { tenant_id: req.tenant_id, status: 'active', ...branchScope(req) } });
     const customers = rows.length ? await Customer.findAll({ where: { id: rows.map((r) => r.customer_id) }, attributes: ['id', 'first_name', 'last_name', 'business_name'] }) : [];
     const byId = new Map(customers.map((c) => [c.id, c]));
     const out = [];

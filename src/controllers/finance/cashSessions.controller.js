@@ -8,6 +8,12 @@ const { buildCashFlow, shiftDate } = require('./cashflow.controller');
 const { getOpenSession } = require('../../services/finance/cashSession.service');
 const { parsePagination, buildPagination } = require('../../utils/pagination');
 const { coDay } = require('../../utils/colombiaTime');
+const { resolveBranchFilter, seesAllBranches } = require('../../utils/branchFilter');
+
+// Sede de la caja: quien no ve todas las sedes opera solo la activa.
+const branchFor = (req, requested) => (seesAllBranches(req) ? requested : req.branch_id || requested);
+// Una caja de otra sede no existe para quien no ve todas.
+const outOfScope = (req, session) => !seesAllBranches(req) && session && req.branch_id && session.branch_id !== req.branch_id;
 
 const ZERO_BUCKET = { efectivo: 0, tarjeta: 0, transferencia: 0, otro: 0 };
 
@@ -74,7 +80,7 @@ const calculateExpected = async (session) => {
 const getCurrentSession = async (req, res) => {
   try {
     const tenant_id = req.user.tenant_id;
-    const { branch_id } = req.query;
+    const branch_id = branchFor(req, req.query.branch_id);
     if (!branch_id) return res.status(400).json({ success: false, message: 'branch_id es requerido' });
 
     const session = await CashSession.findOne({
@@ -98,7 +104,8 @@ const openSession = async (req, res) => {
   try {
     const tenant_id = req.user.tenant_id;
     const user_id = req.user.id;
-    const { branch_id, session_date, opening_amount, notes } = req.body;
+    const { session_date, opening_amount, notes } = req.body;
+    const branch_id = branchFor(req, req.body.branch_id);
 
     if (!branch_id) return res.status(400).json({ success: false, message: 'Selecciona una sede' });
     if (!session_date) return res.status(400).json({ success: false, message: 'Falta la fecha de apertura' });
@@ -145,7 +152,7 @@ const getSessionSummary = async (req, res) => {
     const { id } = req.params;
 
     const session = await CashSession.findOne({ where: { id, tenant_id } });
-    if (!session) return res.status(404).json({ success: false, message: 'Caja no encontrada' });
+    if (!session || outOfScope(req, session)) return res.status(404).json({ success: false, message: 'Caja no encontrada' });
 
     const { expected, transactionCount } = await calculateExpected(session);
     res.json({
@@ -171,7 +178,7 @@ const closeSession = async (req, res) => {
     const { counted_amounts, notes, shortage_treatment, shortage_user_id } = req.body;
 
     const session = await CashSession.findOne({ where: { id, tenant_id } });
-    if (!session) return res.status(404).json({ success: false, message: 'Caja no encontrada' });
+    if (!session || outOfScope(req, session)) return res.status(404).json({ success: false, message: 'Caja no encontrada' });
     if (session.status === 'closed') {
       return res.status(400).json({ success: false, message: 'Esta caja ya está cerrada' });
     }
@@ -239,7 +246,8 @@ const closeSession = async (req, res) => {
 const listSessions = async (req, res) => {
   try {
     const tenant_id = req.user.tenant_id;
-    const { branch_id, from_date, to_date, status } = req.query;
+    const { from_date, to_date, status } = req.query;
+    const branch_id = resolveBranchFilter(req);
 
     const where = { tenant_id };
     if (branch_id) where.branch_id = branch_id;
@@ -286,7 +294,7 @@ const getSessionById = async (req, res) => {
         { model: User, as: 'closer', attributes: ['id', 'first_name', 'last_name'] },
       ],
     });
-    if (!session) return res.status(404).json({ success: false, message: 'Caja no encontrada' });
+    if (!session || outOfScope(req, session)) return res.status(404).json({ success: false, message: 'Caja no encontrada' });
 
     res.json({ success: true, data: session });
   } catch (error) {
@@ -303,7 +311,7 @@ const getSessionPayments = async (req, res) => {
     const { id } = req.params;
 
     const session = await CashSession.findOne({ where: { id, tenant_id } });
-    if (!session) return res.status(404).json({ success: false, message: 'Caja no encontrada' });
+    if (!session || outOfScope(req, session)) return res.status(404).json({ success: false, message: 'Caja no encontrada' });
 
     const cashFlow = await sessionCashFlow(session);
 
@@ -339,7 +347,7 @@ const getMethodReport = async (req, res) => {
         { model: User, as: 'closer', attributes: ['id', 'first_name', 'last_name'] },
       ],
     });
-    if (!session) return res.status(404).json({ success: false, message: 'Caja no encontrada' });
+    if (!session || outOfScope(req, session)) return res.status(404).json({ success: false, message: 'Caja no encontrada' });
 
     const cashFlow = await sessionCashFlow(session);
     const transactions = filterBySession(cashFlow.allTransactions, session);
@@ -406,7 +414,7 @@ const addAdjustment = async (req, res) => {
     if (!(amount > 0)) return res.status(400).json({ success: false, message: 'Indica el valor de la corrección' });
 
     const session = await CashSession.findOne({ where: { id: req.params.id, tenant_id } });
-    if (!session) return res.status(404).json({ success: false, message: 'Caja no encontrada' });
+    if (!session || outOfScope(req, session)) return res.status(404).json({ success: false, message: 'Caja no encontrada' });
     if (session.status !== 'closed') return res.status(400).json({ success: false, message: 'La caja sigue abierta: corrige el conteo al cerrarla' });
     const outstanding = outstandingShortage(session);
     if (outstanding <= 0) return res.status(400).json({ success: false, message: 'Esta caja no tiene faltante pendiente' });

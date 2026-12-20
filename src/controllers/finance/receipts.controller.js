@@ -12,7 +12,10 @@ const listReceipts = async (req, res) => {
     const { from_date, to_date, branch_id, source_type, cash_session_id, search, limit = 50, offset = 0 } = req.query;
 
     const where = { tenant_id };
-    if (branch_id) where.branch_id = branch_id;
+    // Sede: admin sin sedes asignadas filtra opcional; el resto, su sede activa.
+    const scopedBranch = require('../../utils/branchFilter').resolveBranchFilter(req);
+    if (scopedBranch) where.branch_id = scopedBranch;
+    else if (branch_id) where.branch_id = branch_id;
     if (source_type) where.source_type = source_type;
     if (cash_session_id) where.cash_session_id = cash_session_id;
     if (from_date || to_date) {

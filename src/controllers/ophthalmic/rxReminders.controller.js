@@ -9,7 +9,8 @@ const fail = (res, error, fallback) => {
   logger.error(`${fallback}:`, error);
   return res.status(500).json({ success: false, message: fallback });
 };
-const isAdmin = (req) => ['admin', 'super_admin'].includes(req.user?.role);
+// Ve todas las sedes: admin sin sedes asignadas (ver utils/branchFilter).
+const isAdmin = (req) => require('../../utils/branchFilter').seesAllBranches(req);
 const pickBranchId = (req) => (isAdmin(req) && (req.query.branch_id || req.body?.branch_id)) || req.branch_id || null;
 const scopeBranch = (req) => (isAdmin(req) ? null : req.branch_id || '00000000-0000-0000-0000-000000000000');
 

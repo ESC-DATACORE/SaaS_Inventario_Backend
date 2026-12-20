@@ -4,7 +4,7 @@
  * Resuelve el branch_id a aplicar en listados/reportes sensibles (ventas,
  * compras, movimientos, cuentas por pagar, reportes financieros/operativos, etc.).
  *
- * - admin / super_admin: pueden ver cualquier sede del tenant. El `branch_id`
+ * - admin / super_admin sin sedes asignadas: pueden ver cualquier sede del tenant. El `branch_id`
  *   de query se respeta como filtro OPCIONAL — si no lo envían, ven todas las
  *   sedes.
  * - Cualquier otro rol: el `branch_id` de query se IGNORA por completo. Se
@@ -24,10 +24,18 @@
  * @returns {string|null} branch_id a aplicar en el `where`, o null si no debe
  *   filtrarse (solo posible para admin/super_admin sin branch_id en query).
  */
-function resolveBranchFilter(req) {
+/**
+ * ¿El usuario ve todas las sedes? admin/super_admin SIN sedes asignadas.
+ * Un admin con sedes asignadas en user_branches queda limitado a ellas igual
+ * que cualquier otro rol (branchMiddleware marca req.branch_restricted).
+ */
+function seesAllBranches(req) {
   const isAdmin = req.user?.role === 'admin' || req.user?.role === 'super_admin';
+  return isAdmin && !req.branch_restricted;
+}
 
-  if (isAdmin) {
+function resolveBranchFilter(req) {
+  if (seesAllBranches(req)) {
     return req.query?.branch_id || null;
   }
 
@@ -53,4 +61,4 @@ async function getBranchWarehouseIds(tenantId, branchId) {
   return warehouses.map(w => w.id);
 }
 
-module.exports = { resolveBranchFilter, getBranchWarehouseIds };
+module.exports = { resolveBranchFilter, getBranchWarehouseIds, seesAllBranches };

@@ -1505,6 +1505,23 @@ const confirm = async (req, res) => {
         return res.status(400).json({ success: false, message: `Stock insuficiente en ${stockErrors.length} ítem(s): ${msgLines.join(', ')}`, stock_errors: stockErrors });
       }
 
+      // Existencias de la bodega de la venta (empresas con varias bodegas):
+      // todos los faltantes de una vez, con dónde sí hay.
+      if (sale.warehouse_id) {
+        const { warehouseShortages, shortageMessage } = require('../../services/inventory/warehouseStock.service');
+        const shortages = await warehouseShortages(tenantId, sale.items
+          .filter((it) => it.approval_status !== 'rechazado' && it.item_type !== 'service' && it.item_type !== 'free_line' && it.product_id)
+          .map((it) => ({ product: productCache[it.product_id], warehouse_id: sale.warehouse_id, quantity: it.quantity })), { transaction });
+        if (shortages.length) {
+          await transaction.rollback();
+          return res.status(400).json({
+            success: false,
+            message: shortageMessage(shortages),
+            stock_errors: shortages.map((x) => ({ ...x, available_stock: x.available_here, scope: 'warehouse' })),
+          });
+        }
+      }
+
       // Si hay ítems que descuentan inventario (track_inventory), la venta
       // necesita una bodega asignada. Sin esto, InventoryMovement.warehouse_id
       // (NOT NULL) revienta la transacción completa con un 500 y la venta se
@@ -1779,6 +1796,7 @@ const confirm = async (req, res) => {
     res.json({ success: true, message: 'Venta confirmada y pago registrado exitosamente', data: updatedSale });
 
   } catch (error) {
+    if (error.status === 400) return res.status(400).json({ success: false, message: error.message, ...(error.extra || {}) });
     logger.error('Error confirmando venta:', error);
     res.status(500).json({ success: false, message: 'Error confirmando venta' });
   }

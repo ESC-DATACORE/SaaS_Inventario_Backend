@@ -389,6 +389,9 @@ const approveInternalConsumption = async (req, res) => {
     res.json({ success: true, message: 'Consumo interno aprobado exitosamente', data: consumption });
   } catch (error) {
     await transaction.rollback();
+    if (error.status === 400 || /^Stock insuficiente/.test(error.message || '')) {
+      return res.status(400).json({ success: false, message: error.message, ...(error.extra || {}) });
+    }
     console.error('Error en approveInternalConsumption:', error);
     res.status(500).json({ success: false, message: 'Error al aprobar consumo interno' });
   }

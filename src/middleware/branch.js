@@ -10,8 +10,9 @@ const { getAdminBranch, getUserBranches } = require('../services/requestCache');
  *  2. Sede marcada como 'is_default' en user_branches para ese usuario
  *  3. Primera sede activa asignada al usuario
  *
- * Roles 'admin' y 'super_admin' pueden operar sobre cualquier sede del tenant,
- * incluso sin estar explícitamente asignados en user_branches.
+ * Rol 'admin' SIN sedes asignadas en user_branches puede operar cualquier sede
+ * del tenant. Un admin con sedes asignadas queda limitado a ellas (igual que
+ * los demás roles); req.branch_restricted lo indica (ver utils/branchFilter).
  */
 const branchMiddleware = async (req, res, next) => {
   try {
@@ -33,8 +34,14 @@ const branchMiddleware = async (req, res, next) => {
     const requestedBranchId = req.headers['x-branch-id'] || null;
     const isTenantAdmin = req.user.role === 'admin';
 
-    // ── Admin: puede operar cualquier sede del tenant ──────────────────────
-    if (isTenantAdmin) {
+    // Admin con sedes asignadas en user_branches: queda limitado a ellas,
+    // igual que cualquier otro rol. Sin sedes asignadas, opera todas.
+    const assigned = isTenantAdmin ? await getUserBranches(req.tenant_id, req.user.id) : null;
+    const adminUnrestricted = isTenantAdmin && assigned.length === 0;
+
+    // ── Admin sin sedes asignadas: puede operar cualquier sede del tenant ──
+    if (adminUnrestricted) {
+      req.branch_restricted = false;
       // Cacheado unos segundos (services/requestCache.js): esto corre en cada request.
       const branch = await getAdminBranch(req.tenant_id, requestedBranchId);
 
@@ -65,8 +72,9 @@ const branchMiddleware = async (req, res, next) => {
       return next();
     }
 
-    // ── Usuario normal: debe tener la sede asignada en user_branches ───────
-    const userBranches = await getUserBranches(req.tenant_id, req.user.id);
+    // ── Usuario normal (o admin con sedes asignadas): solo sus sedes ────────
+    req.branch_restricted = true;
+    const userBranches = assigned || await getUserBranches(req.tenant_id, req.user.id);
 
     if (userBranches.length === 0) {
       return res.status(403).json({
@@ -103,4 +111,17 @@ const branchMiddleware = async (req, res, next) => {
   }
 };
 
-module.exports = { branchMiddleware };
+/**
+ * Igual que branchMiddleware pero nunca bloquea: si la sede no se puede
+ * resolver (usuario sin sede, sede no permitida…) sigue sin req.branch_id.
+ * Para endpoints donde la sede solo da contexto (p. ej. marcar "tu sede" en
+ * las existencias por bodega de la ficha del producto).
+ */
+const optionalBranchMiddleware = (req, res, next) => {
+  let done = false;
+  const proceed = () => { if (!done) { done = true; next(); } };
+  const softRes = { status: () => ({ json: () => proceed() }) };
+  return branchMiddleware(req, softRes, proceed);
+};
+
+module.exports = { branchMiddleware, optionalBranchMiddleware };

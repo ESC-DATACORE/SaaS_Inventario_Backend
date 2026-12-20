@@ -11,7 +11,8 @@ const fail = (res, error, fallback) => {
   return res.status(500).json({ success: false, message: fallback });
 };
 
-const isAdmin = (req) => ['admin', 'super_admin'].includes(req.user?.role);
+// Ve todas las sedes: admin sin sedes asignadas (ver utils/branchFilter).
+const isAdmin = (req) => require('../../utils/branchFilter').seesAllBranches(req);
 // Solo el administrador mira o agenda en otra sede; los demás, en su sede activa.
 const pickBranchId = (req) => (isAdmin(req) && (req.query.branch_id || req.body?.branch_id)) || req.branch_id || null;
 // Para operar una cita por id: el administrador cualquiera de la empresa; los

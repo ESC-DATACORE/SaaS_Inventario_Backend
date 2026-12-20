@@ -44,7 +44,7 @@ const uploadProductsExcelMiddleware = require('../../middleware/uploadProductsEx
 
 const { authMiddleware, checkRole } = require('../../middleware/auth');
 const { requirePermission, requireAnyPermission } = require('../../middleware/requirePermission');
-const { branchMiddleware } = require('../../middleware/branch');
+const { branchMiddleware, optionalBranchMiddleware } = require('../../middleware/branch');
 
 router.use(authMiddleware);
 
@@ -89,7 +89,8 @@ router.post('/bulk-import', requirePermission('inventory.products.create'), uplo
 // bodegas de la sede activa (req.branch_id). El resto de endpoints (crear,
 // editar, código de barras, etc.) no requieren sede resuelta.
 router.get('/', branchMiddleware, getAllProducts);
-router.get('/:id', getProductById);
+// Sede opcional: solo marca "tu sede" en las existencias por bodega.
+router.get('/:id', optionalBranchMiddleware, getProductById);
 router.post('/', requirePermission('inventory.products.create'), createProduct);
 router.put('/:id', requirePermission('inventory.products.edit'), updateProduct);
 router.patch('/:id/deactivate', requirePermission('inventory.products.edit'), deactivateProduct);

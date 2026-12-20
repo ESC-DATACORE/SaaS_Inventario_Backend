@@ -24,7 +24,7 @@ const { markProductsForAlertCheck } = require('../../middleware/autoCheckAlerts.
  * para responder si no lo está.
  */
 const assertBranchOwnsWarehouse = async (req, warehouseId) => {
-  if (req.user.role === 'admin' || req.user.role === 'super_admin') return null;
+  if (require('../../utils/branchFilter').seesAllBranches(req)) return null;
 
   if (!req.branch_id) {
     return { status: 403, message: 'Tu usuario no tiene una sede activa asignada.' };
@@ -282,6 +282,20 @@ const createTransfer = async (req, res) => {
       }
     }
 
+    // Existencias de la bodega origen (empresas con varias bodegas).
+    {
+      const { warehouseShortages, shortageMessage } = require('../../services/inventory/warehouseStock.service');
+      const prods = await Product.findAll({ where: { id: items.map((i) => i.product_id), tenant_id }, transaction });
+      const byId = new Map(prods.map((p) => [p.id, p]));
+      const shortages = await warehouseShortages(tenant_id, items.map((i) => ({
+        product: byId.get(i.product_id), warehouse_id: from_warehouse_id, quantity: i.quantity,
+      })), { transaction });
+      if (shortages.length) {
+        await transaction.rollback();
+        return res.status(400).json({ success: false, message: shortageMessage(shortages), stock_errors: shortages });
+      }
+    }
+
     const MAX_RETRIES = 5;
     let transfer;
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
@@ -457,6 +471,9 @@ const sendTransfer = async (req, res) => {
     res.json({ success: true, message: 'Transferencia enviada exitosamente', data: transfer });
   } catch (error) {
     await transaction.rollback();
+    if (error.status === 400 || /^Stock insuficiente/.test(error.message || '')) {
+      return res.status(400).json({ success: false, message: error.message, ...(error.extra || {}) });
+    }
     console.error('Error en sendTransfer:', error);
     res.status(500).json({ success: false, message: 'Error al enviar transferencia' });
   }

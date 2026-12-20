@@ -34,7 +34,7 @@ const getSettings = async (req, res) => {
 const listBranches = async (req, res) => {
   try {
     let rows = await service.listBranches(req.tenant_id);
-    if (!['admin', 'super_admin'].includes(req.user?.role)) rows = rows.filter((r) => r.branch_id === req.branch_id);
+    if (!require('../../utils/branchFilter').seesAllBranches(req)) rows = rows.filter((r) => r.branch_id === req.branch_id);
     res.json({ success: true, data: rows });
   } catch (error) {
     fail(res, error, 'Error al listar las sedes del consultorio');

@@ -1,4 +1,5 @@
 const { weightedAverageCost } = require('../../utils/costResolver');
+const { assertWarehouseStock, GUARDED_OUT_REASONS } = require('../../services/inventory/warehouseStock.service');
 const { InventoryMovement, Product, Warehouse } = require('../../models/inventory');
 const { Op } = require('sequelize');
 const { checkAlertsForProduct } = require('../../middleware/autoCheckAlerts.middleware');
@@ -500,6 +501,14 @@ const createMovement = async (movementData, transaction) => {
     throw new Error('Producto no encontrado');
   }
 
+  // Existencias de la bodega (empresas con varias bodegas): antes de aplicar
+  // la salida, con el producto ya bloqueado.
+  if (movement_type === 'salida' && GUARDED_OUT_REASONS.has(movementData.movement_reason)) {
+    await assertWarehouseStock(tenant_id, [{
+      product, warehouse_id: movementData.warehouse_id || product.warehouse_id, quantity: movementData.quantity,
+    }], { transaction });
+  }
+
   const { movement: movementRow, productChanges } = computeMovement(product, movementData);
 
   // Número de movimiento: secuencia de Postgres, sin lock (antes el FOR
@@ -551,6 +560,16 @@ async function createMovementsBatch(lines, transaction, { skipMissing = false } 
     transaction,
   });
   const products = new Map(found.map((p) => [p.id, p]));
+
+  // Existencias por bodega de las salidas del lote (sumadas por producto y
+  // bodega), sobre el estado antes de aplicarlas.
+  const guarded = lines.filter((l) => l.movement_type === 'salida' && GUARDED_OUT_REASONS.has(l.movement_reason) && products.has(l.product_id));
+  if (guarded.length) {
+    await assertWarehouseStock(lines[0].tenant_id, guarded.map((l) => {
+      const product = products.get(l.product_id);
+      return { product, warehouse_id: l.warehouse_id || product.warehouse_id, quantity: l.quantity };
+    }), { transaction });
+  }
 
   const rows = [];
   const changed = new Set();

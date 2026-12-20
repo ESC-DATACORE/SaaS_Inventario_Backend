@@ -8,7 +8,8 @@ const rda = require('../../services/ophthalmic/rda.service');
 const cat = require('../../data/ophthalmic/rdaCatalogs');
 const statements = require('../../services/ophthalmic/patientStatements.service');
 
-const isAdmin = (req) => ['admin', 'super_admin'].includes(req.user?.role);
+// Ve todas las sedes: admin sin sedes asignadas (ver utils/branchFilter).
+const isAdmin = (req) => require('../../utils/branchFilter').seesAllBranches(req);
 const scope = (req) => (isAdmin(req) ? null : req.branch_id || '00000000-0000-0000-0000-000000000000');
 const configBranch = (req) => (isAdmin(req) && (req.query.branch_id || req.body?.branch_id)) || req.branch_id || null;
 

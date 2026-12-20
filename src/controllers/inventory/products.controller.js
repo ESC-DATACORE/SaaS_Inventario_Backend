@@ -299,6 +299,13 @@ const getAllProducts = async (req, res) => {
       }
     }
 
+    // ── Existencias por bodega (solo si la empresa tiene varias bodegas) ───
+    if (data.length > 0 && req.user.role !== 'super_admin') {
+      const { stockByWarehouse } = require('../../services/inventory/warehouseStock.service');
+      const byWh = await stockByWarehouse(req.user.tenant_id, data, { branchId: req.branch_id || null, onlyMultiWarehouse: true });
+      if (byWh) data = data.map((p) => (byWh.has(p.id) ? { ...p, stock_by_warehouse: byWh.get(p.id) } : p));
+    }
+
     res.json({ success: true, data, pagination: { total: count, page: safePage, limit: safeLimit, totalPages: Math.ceil(count / safeLimit) } });
   } catch (error) {
     console.error('Error en getAllProducts:', error);
@@ -335,6 +342,9 @@ const getProductById = async (req, res) => {
         in_process_work_orders: inProcess.work_orders,
         available_real: parseFloat(data.current_stock || 0) - inProcess.total,
       };
+      const { stockByWarehouse } = require('../../services/inventory/warehouseStock.service');
+      const byWh = await stockByWarehouse(tenantIdForInProcess, [data], { branchId: req.branch_id || null });
+      if (byWh?.has(data.id)) data.stock_by_warehouse = byWh.get(data.id);
     }
 
     res.json({ success: true, data });

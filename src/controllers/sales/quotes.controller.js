@@ -4,6 +4,7 @@ const logger = require('../../config/logger');
 const { buildSaleListWhere } = require('./sales.controller');
 const { listWorkshopQuoteRows } = require('../workshop/workOrders.controller');
 const { parsePagination, buildPagination } = require('../../utils/pagination');
+const { resolveBranchFilter, getBranchWarehouseIds } = require('../../utils/branchFilter');
 
 // Profundidad máxima del listado unificado (page * limit). Más allá de esto
 // hay que acotar con filtros de fecha.
@@ -77,8 +78,11 @@ const list = async (req, res) => {
 
     // 'convertida' solo existe en cotizaciones de venta.
     const withWorkshop = include_workshop === 'true' && quote_status !== 'convertida';
+    // Misma sede que las de venta (resolveBranchFilter), vía la bodega de la OT.
+    const branchId = resolveBranchFilter(req);
+    const warehouseIds = withWorkshop && branchId ? await getBranchWarehouseIds(req.user.tenant_id, branchId) : null;
     const { rows: workshopRows, total: workshopTotal } = withWorkshop
-      ? await listWorkshopQuoteRows(req.user.tenant_id, { ...req.query, status: quote_status }, { limit: depth, offset: 0 })
+      ? await listWorkshopQuoteRows(req.user.tenant_id, { ...req.query, status: quote_status }, { limit: depth, offset: 0, warehouseIds })
       : { rows: [], total: 0 };
 
     // Mezcla de dos listas ya ordenadas (las ventas ganan en empate, como

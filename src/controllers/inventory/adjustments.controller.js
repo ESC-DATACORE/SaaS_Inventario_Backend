@@ -680,7 +680,7 @@ async function confirmAdjustmentCore({ tenant_id, user_id, adjustment_id }, tran
     }
     if (error.statusCode) throw error;
     logger.error('Error en confirmAdjustmentCore:', error);
-    throw httpError(500, { success: false, message: error.message || 'Error al confirmar el ajuste' });
+    throw httpError(error.status === 400 ? 400 : 500, { success: false, message: error.message || 'Error al confirmar el ajuste', ...(error.extra || {}) });
   }
 }
 

@@ -2,8 +2,8 @@
 const { Branch, Warehouse, User, UserBranch, sequelize } = require('../../models');
 
 // Listar sedes del tenant
-// Admin (y super_admin) ven todas las sedes, igual que branchMiddleware las
-// deja operar cualquier sede sin estar en user_branches. Cualquier otro rol
+// Admin (y super_admin) ven todas las sedes; un admin con sedes asignadas
+// solo puede operar esas (can_operate), igual que branchMiddleware. Cualquier otro rol
 // solo debe ver/seleccionar las sedes que tiene asignadas — de lo contrario
 // el selector de sede deja "elegir" sedes que luego el middleware rechaza.
 const list = async (req, res) => {
@@ -18,7 +18,19 @@ const list = async (req, res) => {
         ],
         order: [['is_main', 'DESC'], ['name', 'ASC']],
       });
-      return res.json({ success: true, data: branches });
+      // Admin con sedes asignadas: ve todas (para administrarlas en Sedes),
+      // pero solo puede OPERAR las suyas -- el selector usa can_operate.
+      const assigned = req.user.role === 'admin'
+        ? await UserBranch.findAll({ where: { user_id: req.user.id }, attributes: ['branch_id', 'is_default'], raw: true })
+        : [];
+      const assignedIds = new Set(assigned.map((a) => a.branch_id));
+      const defaultId = assigned.find((a) => a.is_default)?.branch_id || null;
+      const data = branches.map((b) => ({
+        ...b.toJSON(),
+        can_operate: assignedIds.size === 0 || assignedIds.has(b.id),
+        is_user_default: defaultId === b.id,
+      }));
+      return res.json({ success: true, data });
     }
 
     const branches = await Branch.findAll({

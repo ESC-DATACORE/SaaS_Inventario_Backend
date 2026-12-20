@@ -15,7 +15,8 @@ const fail = (res, error, fallback) => {
 const handler = (fn, fallback) => async (req, res) => {
   try { await fn(req, res); } catch (error) { fail(res, error, fallback); }
 };
-const isAdmin = (req) => ['admin', 'super_admin'].includes(req.user?.role);
+// Ve todas las sedes: admin sin sedes asignadas (ver utils/branchFilter).
+const isAdmin = (req) => require('../../utils/branchFilter').seesAllBranches(req);
 const writeScope = (req) => (isAdmin(req) ? null : req.branch_id || '00000000-0000-0000-0000-000000000000');
 
 const listTariffs = handler(async (req, res) => {

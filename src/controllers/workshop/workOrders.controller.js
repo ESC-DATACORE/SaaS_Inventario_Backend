@@ -175,6 +175,10 @@ async function applyItemStockMovement(item, order, product, tenant_id, user_id, 
   // suficiente sigue siendo de cada llamador, como antes.
   if (transaction) await product.reload({ lock: transaction.LOCK.UPDATE, transaction });
 
+  // Existencias de la bodega de la OT (empresas con varias bodegas).
+  const { assertWarehouseStock } = require('../../services/inventory/warehouseStock.service');
+  await assertWarehouseStock(tenant_id, [{ product, warehouse_id: order.warehouse_id, quantity: item.quantity }], { transaction });
+
   const qty = parseFloat(item.quantity);
   const previous_stock = parseFloat(product.current_stock) || 0;
   const new_stock      = previous_stock - qty;
@@ -951,6 +955,7 @@ const convertQuoteToWorkOrder = async (req, res) => {
     res.status(201).json({ success: true, message: 'Cotización convertida a Orden de Trabajo', data: full });
   } catch (error) {
     await transaction.rollback();
+    if (error.status === 400) return res.status(400).json({ success: false, message: error.message, ...(error.extra || {}) });
     logger.error('Error convirtiendo cotización a OT:', error);
     res.status(500).json({ success: false, message: 'Error al convertir la cotización' });
   }
@@ -2160,6 +2165,10 @@ const updateItem = async (req, res) => {
         await transaction.rollback();
         return res.status(400).json({ success: false, message: `Stock insuficiente de "${product.name}" para subir la cantidad. Disponible: ${stock}` });
       }
+      if (delta > 0) {
+        const { assertWarehouseStock } = require('../../services/inventory/warehouseStock.service');
+        await assertWarehouseStock(tenant_id, [{ product, warehouse_id: order.warehouse_id, quantity: delta }], { transaction });
+      }
       const newStock = stock - delta;
       await product.update({
         current_stock: newStock,
@@ -2202,6 +2211,7 @@ const updateItem = async (req, res) => {
     res.json({ success: true, message: 'Ítem actualizado', data: item });
   } catch (error) {
     if (!transaction.finished) await transaction.rollback();
+    if (error.status === 400) return res.status(400).json({ success: false, message: error.message, ...(error.extra || {}) });
     logger.error('Error editando ítem de OT:', error);
     res.status(500).json({ success: false, message: 'Error al editar ítem' });
   }
@@ -2534,7 +2544,7 @@ const getPendingQuoteNotifications = async (req, res) => {
 // responden; si no, parcial/aprobada/rechazada según lo aprobado. El total es
 // la suma de lo aprobado. Orden: más reciente primero. Lo usa también el
 // listado unificado de cotizaciones (sales/quotes.controller.js).
-const listWorkshopQuoteRows = async (tenant_id, { status, from_date, to_date, customer_name, vehicle_plate, search } = {}, { limit = 50, offset = 0 } = {}) => {
+const listWorkshopQuoteRows = async (tenant_id, { status, from_date, to_date, customer_name, vehicle_plate, search } = {}, { limit = 50, offset = 0, warehouseIds = null } = {}) => {
   const schema = getCurrentSchema() || 'public';
   const items = `"${schema}"."work_order_items"`;
   const countWhere = (approval) => `(SELECT COUNT(*) FROM ${items} i WHERE i.quote_request_id = "WorkOrderQuoteRequest"."id" AND i.approval_status = '${approval}')`;
@@ -2544,6 +2554,8 @@ const listWorkshopQuoteRows = async (tenant_id, { status, from_date, to_date, cu
   const approvedTotalSql = `(SELECT COALESCE(SUM(i.total), 0) FROM ${items} i WHERE i.quote_request_id = "WorkOrderQuoteRequest"."id" AND i.approval_status = 'aprobado')`;
 
   const and = [{ tenant_id }];
+  // Sede: la OT no tiene branch_id, se deriva de su bodega.
+  if (warehouseIds) and.push({ '$work_order.warehouse_id$': { [Op.in]: warehouseIds } });
   if (from_date) and.push({ sent_at: { [Op.gte]: from_date } });
   if (to_date) and.push({ sent_at: { [Op.lte]: to_date } });
   if (status) and.push(sequelize.where(sequelize.literal(derivedStatusSql), status));
@@ -2578,7 +2590,7 @@ const listWorkshopQuoteRows = async (tenant_id, { status, from_date, to_date, cu
     include: [
       {
         model: WorkOrder, as: 'work_order',
-        attributes: ['id', 'order_number'],
+        attributes: ['id', 'order_number', 'warehouse_id'],
         required: true,
         include: [
           { model: Vehicle,  as: 'vehicle',  attributes: ['id', 'plate'] },
@@ -2621,7 +2633,9 @@ const getWorkshopQuotes = async (req, res) => {
     const safeLimit  = Math.min(Math.max(1, parseInt(limit)  || 50), 200);
     const safeOffset = Math.max(0, parseInt(offset) || 0);
 
-    const { rows: paged, total } = await listWorkshopQuoteRows(tenant_id, req.query, { limit: safeLimit, offset: safeOffset });
+    const branch_id = resolveBranchFilter(req);
+    const warehouseIds = branch_id ? await getBranchWarehouseIds(tenant_id, branch_id) : null;
+    const { rows: paged, total } = await listWorkshopQuoteRows(tenant_id, req.query, { limit: safeLimit, offset: safeOffset, warehouseIds });
 
     res.json({
       success: true,
@@ -2902,6 +2916,7 @@ const applyApprovedItems = async (req, res) => {
     res.json({ success: true, message: `${applied} ítem(s) aplicado(s) — inventario descontado`, data: { applied } });
   } catch (error) {
     await transaction.rollback();
+    if (error.status === 400) return res.status(400).json({ success: false, message: error.message, ...(error.extra || {}) });
     logger.error('Error aplicando ítems aprobados:', error);
     res.status(500).json({ success: false, message: error.message || 'Error al aplicar los ítems aprobados' });
   }
@@ -3126,6 +3141,7 @@ const closeWithoutInvoice = async (req, res) => {
     });
   } catch (error) {
     if (!transaction.finished) await transaction.rollback();
+    if (error.status === 400) return res.status(400).json({ success: false, message: error.message, ...(error.extra || {}) });
     logger.error('Error cerrando OT sin factura:', error);
     res.status(500).json({ success: false, message: error.message || 'Error al cerrar la OT' });
   }
