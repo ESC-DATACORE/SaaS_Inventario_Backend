@@ -15,8 +15,10 @@ const WorkOrderType = sequelize.define('WorkOrderType', {
   service_conditions: { type: DataTypes.TEXT, allowNull: true },
   cost_account_id: { type: DataTypes.UUID, allowNull: true },
   cost_third_party_id: { type: DataTypes.UUID, allowNull: true },
-  // Cobro a un tercero (ej. garantía que paga la ensambladora): la OT de este
-  // tipo se factura a este cliente y no a quien trae el vehículo. NULL = al cliente.
+  // Cobro a un tercero (ej. garantía que paga la ensambladora): cada OT de este
+  // tipo debe escoger a quién se cobra antes de facturar.
+  bills_third_party: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+  // Tercero sugerido (opcional): la OT lo trae puesto y se puede cambiar.
   bill_to_customer_id: { type: DataTypes.UUID, allowNull: true },
   sort_order: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
   is_active: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },

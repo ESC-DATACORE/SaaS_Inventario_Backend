@@ -280,7 +280,7 @@ const list = async (req, res) => {
         { model: Customer, as: 'driver',     attributes: ['id', 'first_name', 'last_name', 'business_name', 'phone'], required: false },
         { model: Customer, as: 'bill_to', attributes: ['id', 'first_name', 'last_name', 'business_name', 'tax_id'], required: false },
         { model: User,     as: 'technician', attributes: ['id', 'first_name', 'last_name'] },
-        { model: WorkOrderType, as: 'order_type', attributes: ['id', 'name', 'color', 'generates_invoice'], required: false },
+        { model: WorkOrderType, as: 'order_type', attributes: ['id', 'name', 'color', 'generates_invoice', 'bills_third_party'], required: false },
         WAREHOUSE_BRANCH_INCLUDE,
       ],
       order:    [['received_at', 'DESC']],
@@ -989,7 +989,12 @@ const update = async (req, res) => {
       // Cambiar de tipo cambia a quién se cobra (ej. pasa a garantía SYM o vuelve al cliente).
       if ((newTypeId || null) !== (order.order_type_id || null)) {
         if (order.sale_id) return res.status(400).json({ success: false, message: 'La OT ya tiene documento: no se puede cambiar el tipo de orden' });
-        orderTypePatch.bill_to_customer_id = await orderTypeBillTo(req.user.tenant_id, newTypeId);
+        // El tercero sugerido por el tipo nuevo reemplaza al del tipo anterior;
+        // uno escogido a mano en la OT se conserva si el tipo nuevo no sugiere otro.
+        const suggested = await orderTypeBillTo(req.user.tenant_id, newTypeId);
+        const oldSuggested = await orderTypeBillTo(req.user.tenant_id, order.order_type_id);
+        const manual = order.bill_to_customer_id && order.bill_to_customer_id !== oldSuggested ? order.bill_to_customer_id : null;
+        orderTypePatch.bill_to_customer_id = suggested || manual;
       }
     }
     if (req.body.warranty_claim_number !== undefined) orderTypePatch.warranty_claim_number = cleanClaimNumber(req.body.warranty_claim_number);
@@ -3289,6 +3294,12 @@ async function generateSaleCore(req) {
       if (orderType && !orderType.generates_invoice) {
         await transaction.rollback();
         return reply(400, { success: false, code: 'ORDER_TYPE_NO_INVOICE', message: `Las OT de tipo "${orderType.name}" no generan factura: ciérrala con "Cerrar sin factura".` });
+      }
+      // Tipo que se cobra a un tercero (garantía): sin tercero escogido el
+      // documento saldría a nombre del dueño de la moto.
+      if (orderType?.bills_third_party && !order.bill_to_customer_id) {
+        await transaction.rollback();
+        return reply(400, { success: false, code: 'BILL_TO_REQUIRED', message: `Las OT de tipo "${orderType.name}" se cobran a un tercero: escoge a quién se cobra (ensambladora, aseguradora...) antes de generar el documento.` });
       }
     }
     // Facturación en un paso (business_config.workshop_quick_invoice): desde

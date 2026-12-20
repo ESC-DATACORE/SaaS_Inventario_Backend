@@ -27,8 +27,15 @@ const { Sale, SaleItem, WorkOrder, WorkOrderItem, WorkOrderType, Customer, Vehic
 // Las OT de un tipo de orden que no factura (ej. garantía) nunca quedan
 // "pendientes por facturar": se cierran sin factura.
 async function invoiceableTypeWhere(tenantId) {
-  const ids = (await WorkOrderType.findAll({ where: { tenant_id: tenantId, generates_invoice: false }, attributes: ['id'], raw: true })).map((t) => t.id);
-  return ids.length ? { [Op.and]: [{ [Op.or]: [{ order_type_id: null }, { order_type_id: { [Op.notIn]: ids } }] }] } : {};
+  const types = await WorkOrderType.findAll({ where: { tenant_id: tenantId }, attributes: ['id', 'generates_invoice', 'bills_third_party'], raw: true });
+  const noInvoice = types.filter((t) => !t.generates_invoice).map((t) => t.id);
+  // Tipos que se cobran a un tercero: la OT sin tercero escogido todavía no
+  // se puede facturar (saldría a nombre del dueño de la moto).
+  const thirdParty = types.filter((t) => t.generates_invoice && t.bills_third_party).map((t) => t.id);
+  const and = [];
+  if (noInvoice.length) and.push({ [Op.or]: [{ order_type_id: null }, { order_type_id: { [Op.notIn]: noInvoice } }] });
+  if (thirdParty.length) and.push({ [Op.or]: [{ order_type_id: null }, { order_type_id: { [Op.notIn]: thirdParty } }, { bill_to_customer_id: { [Op.ne]: null } }] });
+  return and.length ? { [Op.and]: and } : {};
 }
 const invoicing = require('./remisionInvoicing.service');
 const { isRemisionHidingEnabled } = require('../../utils/remisionVisibility');

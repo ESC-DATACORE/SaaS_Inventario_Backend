@@ -12,14 +12,16 @@ const clean = (body = {}) => {
   if (body.show_customer_signature !== undefined) out.show_customer_signature = !!body.show_customer_signature;
   if (body.cost_account_id !== undefined) out.cost_account_id = body.cost_account_id || null;
   if (body.cost_third_party_id !== undefined) out.cost_third_party_id = body.cost_third_party_id || null;
+  if (body.bills_third_party !== undefined) out.bills_third_party = !!body.bills_third_party;
   if (body.bill_to_customer_id !== undefined) out.bill_to_customer_id = body.bill_to_customer_id || null;
   if (body.service_conditions !== undefined) out.service_conditions = String(body.service_conditions || '').trim().slice(0, 20000) || null;
   if (body.sort_order !== undefined) out.sort_order = parseInt(body.sort_order, 10) || 0;
   if (body.is_active !== undefined) out.is_active = !!body.is_active;
   // Si genera factura, la cuenta de costo no aplica; si no factura, no hay a quién cobrar.
   if (out.generates_invoice === true) { out.cost_account_id = null; out.cost_third_party_id = null; }
-  if (out.generates_invoice === false) out.bill_to_customer_id = null;
-  if (out.bill_to_customer_id) out.generates_invoice = true;
+  if (out.generates_invoice === false) { out.bill_to_customer_id = null; out.bills_third_party = false; }
+  if (out.bills_third_party === false) out.bill_to_customer_id = null;
+  if (out.bill_to_customer_id) { out.generates_invoice = true; out.bills_third_party = true; }
   return out;
 };
 
@@ -91,7 +93,7 @@ const update = async (req, res) => {
     const billToError = await checkBillTo(data, req.user.tenant_id);
     if (billToError) return res.status(400).json({ success: false, message: billToError });
     // Desactivar la factura de un tipo que cobra a un tercero quita también el tercero.
-    if (data.generates_invoice === false) data.bill_to_customer_id = null;
+    if (data.generates_invoice === false) { data.bill_to_customer_id = null; data.bills_third_party = false; }
     await row.update(data);
     res.json({ success: true, data: row });
   } catch (error) {
