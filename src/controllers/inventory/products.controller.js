@@ -179,7 +179,10 @@ const getAllProducts = async (req, res) => {
       const warehouseIds = branchWarehouses.map(w => w.id);
       whereClause[Op.and] = [
         ...(whereClause[Op.and] || []),
-        { [Op.or]: [{ warehouse_id: null }, { warehouse_id: { [Op.in]: warehouseIds } }] },
+        // Servicios y mano de obra no llevan existencias: se ven en todas las
+        // sedes aunque tengan bodega (si no, el contador de la pestaña los
+        // contaba y la lista salía vacía en la otra sede).
+        { [Op.or]: [{ warehouse_id: null }, { warehouse_id: { [Op.in]: warehouseIds } }, { product_type: 'service' }] },
       ];
     }
 

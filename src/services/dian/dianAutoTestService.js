@@ -353,6 +353,9 @@ async function sendPayrollTestDocument({ tenant, cfg, resolution: resolutionPara
       tenant_id: tenant.id, sale_id: null,
       event_type: 'SendTestSetAsync', document_type: 'Payroll',
       invoice_number: numero, cufe: built.cune,
+      // El XML firmado: la nota de ajuste de prueba toma de aquí la fecha de
+      // generación, el trabajador y el periodo del documento que ajusta.
+      request_xml: signedXml,
       response_raw: dianResponse.raw, status,
       error_message: accepted ? null : (dianResponse.statusMessage || dianResponse.statusDescription),
       is_test: true,
@@ -372,4 +375,133 @@ async function sendPayrollTestDocument({ tenant, cfg, resolution: resolutionPara
   }
 }
 
-module.exports = { sendTestDocuments, sendFullHabilitacionSet, sendPayrollTestDocument };
+/* ─────────────────────────────────────────────────────────────
+ * Nota de ajuste de nómina de PRUEBA (set de habilitación)
+ *
+ * La DIAN pide en el set de nómina nóminas individuales Y notas de ajuste
+ * (memorias DIAN: 4 y 4; el portal muestra el mínimo exacto). La nota
+ * ajusta una nómina de prueba YA ACEPTADA en el set (enviada con
+ * sendPayrollTestDocument) y va siempre al ambiente de pruebas
+ * (SendTestSetAsync), aunque la empresa facture en producción: no crea
+ * periodo, documento, ajuste ni asiento contable.
+ *
+ * Resolución: la de "Nota de ajuste de nómina electrónica" de pruebas
+ * (document_type payroll_adjustment, is_test). TestSetId: el de esa
+ * resolución o, si no lo tiene, el de la resolución de nómina de pruebas
+ * (la DIAN da un solo set para el software de nómina).
+ *
+ * Reemplazar: repite la liquidación del mismo trabajador y periodo del
+ * documento original. Eliminar: solo identifica el documento a anular.
+ * ───────────────────────────────────────────────────────────── */
+const xmlAttr = (xml, tag, attr) => {
+  const m = String(xml || '').match(new RegExp(`<${tag}\\b[^>]*\\s${attr}="([^"]*)"`));
+  return m ? m[1] : null;
+};
+
+/** Nóminas de prueba aceptadas que todavía no tienen nota de ajuste aceptada. */
+async function payrollTestPredecessors(tenantId) {
+  const { DianEvent } = require('../../models');
+  const { Op } = require('sequelize');
+  const notSimulated = { [Op.or]: [{ response_raw: null }, { response_raw: { [Op.notILike]: '%"simulated":true%' } }] };
+  const base = { tenant_id: tenantId, is_test: true, event_type: 'SendTestSetAsync', status: 'accepted', ...notSimulated };
+  const [docs, adjustments] = await Promise.all([
+    DianEvent.findAll({ where: { ...base, document_type: 'Payroll', request_xml: { [Op.ne]: null } }, order: [['created_at', 'DESC']] }),
+    DianEvent.findAll({ where: { ...base, document_type: 'PayrollAdjustment' }, attributes: ['request_xml'] }),
+  ]);
+  const adjusted = new Set(adjustments.map((a) => xmlAttr(a.request_xml, '(?:Reemplazando|Eliminando)Predecesor', 'NumeroPred')).filter(Boolean));
+  return docs
+    .filter((d) => !adjusted.has(d.invoice_number))
+    .map((d) => ({
+      number: d.invoice_number,
+      cune: d.cufe,
+      fecha_gen: xmlAttr(d.request_xml, 'InformacionGeneral', 'FechaGen'),
+      employee_document: xmlAttr(d.request_xml, 'Trabajador', 'NumeroDocumento'),
+      employee_name: [xmlAttr(d.request_xml, 'Trabajador', 'PrimerNombre'), xmlAttr(d.request_xml, 'Trabajador', 'PrimerApellido')].filter(Boolean).join(' '),
+      period_start: xmlAttr(d.request_xml, 'Periodo', 'FechaLiquidacionInicio'),
+      period_end: xmlAttr(d.request_xml, 'Periodo', 'FechaLiquidacionFin'),
+      sent_at: d.created_at,
+    }));
+}
+
+async function sendPayrollAdjustmentTestDocument({ tenant, cfg, resolution: resolutionParam, testSetId, adjustmentType = 'replace', predecessorNumber = null }) {
+  ({ tenant, cfg } = forceTestEnvironment(tenant, cfg));
+  const { DianEvent, DianResolution, Employee } = require('../../models');
+  const { liquidarEmpleado } = require('../payroll/payrollService');
+  const { buildPayrollAdjustmentXml } = require('./payrollXmlBuilder');
+  const { assertPayrollDianConfig, signPayrollXml } = require('./payrollDianAdapter');
+  const dianApiService = require('./dianApiService');
+  const { generateSoftwareSecurityCode } = require('@dian-kit/core');
+
+  if (!['replace', 'delete'].includes(adjustmentType)) throw new Error('Tipo de nota inválido (reemplazar o eliminar)');
+  assertPayrollDianConfig(cfg);
+
+  const candidates = await payrollTestPredecessors(tenant.id);
+  const pred = predecessorNumber ? candidates.find((c) => c.number === predecessorNumber) : candidates[candidates.length - 1];
+  if (!pred) {
+    throw new Error(predecessorNumber
+      ? `La nómina ${predecessorNumber} no está aceptada en el set de pruebas o ya tiene nota de ajuste.`
+      : 'No hay nóminas de prueba aceptadas sin nota de ajuste. Envíe primero una nómina de prueba (opción "Nómina electrónica").');
+  }
+  if (!pred.fecha_gen || !pred.cune) throw new Error(`No se pudo leer la fecha de generación o el CUNE de la nómina ${pred.number}.`);
+
+  const employee = await Employee.findOne({ where: { tenant_id: tenant.id, document_number: pred.employee_document } });
+  if (!employee) throw new Error(`No se encontró el empleado con documento ${pred.employee_document} de la nómina ${pred.number}.`);
+  const period = { period_type: 'mensual', start_date: pred.period_start, end_date: pred.period_end, payment_date: pred.period_end, excludes_salary: false };
+
+  const transaction = await sequelize.transaction();
+  let numero = null;
+  try {
+    const resolution = await DianResolution.findOne({ where: { id: resolutionParam.id }, transaction, lock: transaction.LOCK.UPDATE });
+    if (!resolution?.is_active) throw new Error('La resolución de pruebas de notas de ajuste de nómina ya no está activa');
+    const consecutive = Number(resolution.current_number);
+    if (consecutive > Number(resolution.to_number)) throw new Error(`Rango agotado (hasta ${resolution.to_number})`);
+    numero = `${resolution.prefix}${consecutive}`;
+
+    const softwareSecurityCode = generateSoftwareSecurityCode(cfg.software_id_nomina, cfg.software_pin_nomina, numero);
+    const liquidation = adjustmentType === 'replace'
+      ? liquidarEmpleado({ employee, period, novedades: [], autoConcepts: [], diasNoRemunerados: 0, softwareSecurityCode })
+      : { softwareSecurityCode, devengados: {}, deducciones: {}, devengadosTotal: 0, deduccionesTotal: 0, paymentDates: [] };
+    const built = buildPayrollAdjustmentXml({
+      tenant, employee, period, liquidation,
+      numbering: { prefix: resolution.prefix, consecutivo: String(consecutive) },
+      adjustmentType,
+      predecessor: { numeroPred: pred.number, cunePred: pred.cune, fechaGenPred: pred.fecha_gen },
+    });
+    const signedXml = await signPayrollXml(built.xml, dianKit.getKit(tenant).config.certificateData, new Date());
+
+    await resolution.increment('current_number', { transaction });
+    await transaction.commit();
+
+    logger.info(`[DIAN AutoTest] → PayrollAdjustment ${numero} (${adjustmentType}) de ${pred.number} (set de pruebas de nómina)`);
+    const dianResponse = await dianApiService.sendTestSetAsync({
+      xmlContent: signedXml, nit: cfg.nit, invoiceNumber: numero, testSetId,
+      p12Base64: cfg.certificate_p12_base64, password: cfg.certificate_password, environment: 'test',
+    });
+    const accepted = dianResponse.isValid || dianResponse.statusCode === '00';
+    const status = accepted ? 'accepted' : (dianResponse.statusCode ? 'rejected' : 'error');
+    await DianEvent.create({
+      tenant_id: tenant.id, sale_id: null,
+      event_type: 'SendTestSetAsync', document_type: 'PayrollAdjustment',
+      invoice_number: numero, cufe: built.cune,
+      request_xml: signedXml,
+      response_raw: dianResponse.raw, status,
+      error_message: accepted ? null : (dianResponse.statusMessage || dianResponse.statusDescription),
+      is_test: true,
+    }).catch((e) => logger.error('[DIAN AutoTest] Error guardando DianEvent:', e.message));
+
+    return [{
+      index: 1, type: 'nota_ajuste_nomina', invoiceNumber: numero, cufe: built.cune, accepted, signed: true, status,
+      predecessor: pred.number, adjustment_type: adjustmentType,
+      employee: [employee.first_name, employee.first_surname].filter(Boolean).join(' '),
+      statusCode: dianResponse.statusCode, statusDescription: dianResponse.statusDescription,
+      statusMessage: dianResponse.statusMessage, errors: dianResponse.errors || [],
+      isFault: !accepted, rawPreview: dianResponse.raw?.substring(0, 1500) || null,
+    }];
+  } catch (err) {
+    if (!transaction.finished) await transaction.rollback();
+    logger.error('[DIAN AutoTest] Error nota de ajuste de nómina:', err.message);
+    return [{ index: 1, type: 'nota_ajuste_nomina', invoiceNumber: numero, predecessor: pred.number, accepted: false, signed: false, error: err.message, isFault: true }];
+  }
+}
+
+module.exports = { sendTestDocuments, sendFullHabilitacionSet, sendPayrollTestDocument, sendPayrollAdjustmentTestDocument, payrollTestPredecessors };

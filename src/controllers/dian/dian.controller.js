@@ -26,6 +26,7 @@ const dianService = require('../../services/dian/dianService');
 const dianKit = require('../../services/dian/dianKitAdapter');
 const logger = require('../../config/logger');
 const { Op } = require('sequelize');
+const { sequelize } = require('../../config/database');
 const { formatResponsibilities } = require('../../utils/fiscalResponsibilities');
 const { DIVIPOLA_DEPARTMENTS, DIVIPOLA_CITIES } = require('../../data/divipola-colombia');
 const { pickComboFields } = require('../../utils/comboLines');
@@ -1015,8 +1016,106 @@ const sendToTestSet = async (req, res) => {
 // DianEvent.document_type usa PascalCase (ver dianService.js) — distinto del
 // enum snake_case de DianResolution.document_type. Mismo mapeo que
 // dianAutoTestService.js#DIAN_EVENT_DOC_TYPE.
-const DIAN_EVENT_DOC_TYPE = { invoice: 'Invoice', support_document: 'SupportDocument', payroll: 'Payroll' };
+const DIAN_EVENT_DOC_TYPE = { invoice: 'Invoice', support_document: 'SupportDocument', payroll: 'Payroll', payroll_adjustment: 'PayrollAdjustment' };
+// Set de pruebas de nómina: según las memorias de la DIAN, 4 nóminas
+// individuales y 4 notas de ajuste aceptadas. El portal de habilitación
+// muestra el mínimo exacto ("Total de documentos aceptados requeridos").
+const PAYROLL_SET_REQUIRED = { documents: 4, adjustments: 4 };
 const DOC_TYPE_LABEL_ES = { invoice: 'facturas', support_document: 'documentos soporte', payroll: 'documentos de nómina' };
+
+/* ──────────────────────────────────────────────────────────
+ * GET /api/dian/payroll-test-predecessors
+ * Nóminas de prueba aceptadas en el set que aún no tienen nota de ajuste
+ * (para elegir cuál ajustar en la prueba rápida).
+ * ────────────────────────────────────────────────────────── */
+const getPayrollTestPredecessors = async (req, res) => {
+  try {
+    const data = await require('../../services/dian/dianAutoTestService').payrollTestPredecessors(req.tenant_id);
+    ok(res, { data });
+  } catch (e) {
+    logger.error('Error getPayrollTestPredecessors:', e);
+    fail(res, 'Error al consultar las nóminas de prueba', 500);
+  }
+};
+
+/* ──────────────────────────────────────────────────────────
+ * Resoluciones de PRUEBAS con los datos fijos de la DIAN
+ *
+ * Para habilitar, casi todo es fijo; solo cambian el TestSetId y la clave
+ * técnica que da el portal. Factura: resolución estándar de habilitación
+ * 18760000001, prefijo SETP, 990000000-995000000, vigencia 2019-01-19 a
+ * 2030-01-19 (la misma que trae @dian-kit, ver dianKitAdapter.js). Notas
+ * crédito/débito y nómina no tienen resolución DIAN: numeración libre.
+ * Documento soporte: el portal muestra su propio rango de pruebas, por eso
+ * se puede editar antes de guardar.
+ * ────────────────────────────────────────────────────────── */
+const TEST_RESOLUTION_PRESETS = {
+  invoice: { resolution_number: '18760000001', resolution_date: '2019-01-19', prefix: 'SETP', from_number: 990000000, to_number: 995000000, valid_from: '2019-01-19', valid_to: '2030-01-19', uses_technical_key: true },
+  credit_note: { prefix: 'NCP', from_number: 1, to_number: 99999999 },
+  debit_note: { prefix: 'NDP', from_number: 1, to_number: 99999999 },
+  support_document: { resolution_number: '18760000001', resolution_date: '2019-01-19', prefix: 'SEDS', from_number: 984000000, to_number: 985000000, valid_from: '2019-01-19', valid_to: '2030-01-19', uses_technical_key: true },
+  support_document_adjustment: { prefix: 'NADS', from_number: 1, to_number: 99999999 },
+  payroll: { prefix: 'NEP', from_number: 1, to_number: 99999999 },
+  payroll_adjustment: { prefix: 'NAP', from_number: 1, to_number: 99999999 },
+};
+
+const getTestResolutionPresets = async (req, res) => ok(res, { data: TEST_RESOLUTION_PRESETS });
+
+/* POST /api/dian/resolutions/test-presets
+ * { branch_id, test_set_id, technical_key, items: [{ document_type, prefix?, from_number?, to_number?, resolution_number?, ... }] }
+ * Crea (y activa) una resolución de PRUEBAS por cada tipo, desactivando la
+ * de pruebas anterior del mismo tipo en esa sede. */
+const createTestResolutions = async (req, res) => {
+  const t = await sequelize.transaction();
+  try {
+    const { branch_id, test_set_id, technical_key, items = [] } = req.body;
+    if (!branch_id) { await t.rollback(); return fail(res, 'Elija la sede'); }
+    if (!Array.isArray(items) || !items.length) { await t.rollback(); return fail(res, 'Elija al menos un tipo de documento'); }
+    const branch = await Branch.findOne({ where: { id: branch_id, tenant_id: req.tenant_id }, transaction: t });
+    if (!branch) { await t.rollback(); return fail(res, 'Sede no encontrada', 404); }
+    const testSetId = String(test_set_id || '').trim() || null;
+    const techKey = String(technical_key || '').trim() || null;
+
+    const created = [];
+    for (const raw of items) {
+      const preset = TEST_RESOLUTION_PRESETS[raw.document_type];
+      if (!preset) throw Object.assign(new Error(`Tipo de documento no reconocido: ${raw.document_type}`), { status: 400 });
+      const r = { ...preset, ...Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== undefined && v !== null && v !== '')) };
+      const prefix = String(r.prefix || '').trim().toUpperCase();
+      const from = parseInt(r.from_number, 10);
+      const to = parseInt(r.to_number, 10);
+      if (!prefix || prefix.length > 4) throw Object.assign(new Error(`Prefijo inválido para ${raw.document_type} (1 a 4 caracteres)`), { status: 400 });
+      if (!(from > 0) || !(to >= from)) throw Object.assign(new Error(`Rango inválido para ${raw.document_type}`), { status: 400 });
+      if (preset.uses_technical_key && !techKey && !String(r.technical_key || '').trim()) {
+        throw Object.assign(new Error('La factura y el documento soporte de pruebas necesitan la clave técnica del portal de la DIAN'), { status: 400 });
+      }
+      await DianResolution.update(
+        { is_active: false },
+        { where: { tenant_id: req.tenant_id, branch_id, document_type: raw.document_type, is_test: true, is_active: true }, transaction: t },
+      );
+      const row = await DianResolution.create({
+        tenant_id: req.tenant_id, branch_id,
+        resolution_number: r.resolution_number || null,
+        resolution_date: r.resolution_date || null,
+        prefix, from_number: from, to_number: to, current_number: from,
+        valid_from: r.valid_from || null, valid_to: r.valid_to || null,
+        document_type: raw.document_type, is_active: true, is_test: true,
+        technical_key: preset.uses_technical_key ? (String(r.technical_key || '').trim() || techKey) : null,
+        test_set_id: String(r.test_set_id || '').trim() || testSetId,
+        notes: 'Resolución de pruebas (habilitación) creada con los datos estándar de la DIAN',
+      }, { transaction: t });
+      created.push(maskResolution(row));
+    }
+    await t.commit();
+    ok(res, { data: created, message: `${created.length} resolución(es) de pruebas creada(s)` }, 201);
+  } catch (e) {
+    if (!t.finished) await t.rollback();
+    if (e.status === 400) return fail(res, e.message);
+    if (e.name === 'SequelizeUniqueConstraintError') return fail(res, 'Ya existe una resolución activa con ese prefijo. Cambie el prefijo o desactive la anterior.');
+    logger.error('Error createTestResolutions:', e);
+    fail(res, 'Error al crear las resoluciones de prueba', 500);
+  }
+};
 
 const getHabilitacionStatus = async (req, res) => {
   try {
@@ -1055,6 +1154,21 @@ const getHabilitacionStatus = async (req, res) => {
     const isPayroll = documentType === 'payroll';
     // La nómina tiene su propio set de pruebas: no se usa el de facturación.
     const effectiveTestSetId = isPayroll ? resolution?.test_set_id : (resolution?.test_set_id || cfg.test_set_id);
+    // Nómina: también cuentan las notas de ajuste y su resolución de pruebas.
+    let adjustmentResolution = null;
+    let testAdjustments = 0;
+    if (isPayroll) {
+      adjustmentResolution = await DianResolution.findOne({
+        where: { tenant_id: req.tenant_id, is_active: true, is_test: true, document_type: 'payroll_adjustment' },
+      });
+      testAdjustments = await DianEvent.count({
+        where: {
+          tenant_id: req.tenant_id, is_test: true, event_type: 'SendTestSetAsync', status: 'accepted',
+          document_type: 'PayrollAdjustment',
+          [Op.or]: [{ response_raw: null }, { response_raw: { [Op.notILike]: '%"simulated":true%' } }],
+        },
+      });
+    }
     const docLabelEs = DOC_TYPE_LABEL_ES[documentType] || documentType;
 
     const steps = [
@@ -1084,7 +1198,24 @@ const getHabilitacionStatus = async (req, res) => {
         done: !!effectiveTestSetId,
         details: effectiveTestSetId ? `ID: ${effectiveTestSetId}` : null,
       },
-      {
+      ...(isPayroll ? [{
+        key: 'test_adjustment_resolution',
+        label: 'Resolución de pruebas de notas de ajuste de nómina',
+        done: !!adjustmentResolution,
+        details: adjustmentResolution ? `Prefijo: ${adjustmentResolution.prefix}, Rango: ${adjustmentResolution.from_number}-${adjustmentResolution.to_number}` : 'Créela con "Agregar resoluciones de prueba"',
+      }] : []),
+      ...(isPayroll ? [{
+        key: 'test_invoices_sent',
+        label: `Nóminas individuales de prueba aceptadas (${testDocs}/${PAYROLL_SET_REQUIRED.documents})`,
+        done: testDocs >= PAYROLL_SET_REQUIRED.documents,
+        details: 'Opción "Nómina electrónica" de la prueba rápida. Confirme el mínimo en el portal de la DIAN (Total de documentos aceptados requeridos).',
+      }, {
+        key: 'test_adjustments_sent',
+        label: `Notas de ajuste de prueba aceptadas (${testAdjustments}/${PAYROLL_SET_REQUIRED.adjustments})`,
+        done: testAdjustments >= PAYROLL_SET_REQUIRED.adjustments,
+        details: 'Opción "Nota de ajuste de nómina": ajusta una nómina de prueba ya aceptada.',
+      }] : []),
+      ...(isPayroll ? [] : [{
         key: 'test_invoices_sent',
         // La DIAN exige un solo documento de prueba aceptado por tipo: con la
         // factura de prueba aceptada el software queda habilitado, incluidas
@@ -1092,7 +1223,7 @@ const getHabilitacionStatus = async (req, res) => {
         label: `${docLabelEs[0].toUpperCase()}${docLabelEs.slice(1)} de prueba aceptado por la DIAN (${testDocs}/1)`,
         done: testDocs >= 1,
         details: `${testDocs} documento(s) aceptado(s) en el set de pruebas. Basta con 1.`,
-      },
+      }]),
     ];
 
     const allDone = steps.every(s => s.done);
@@ -1125,10 +1256,11 @@ const sendAutoTestDocuments = async (req, res) => {
     logger.info(`[DIAN AutoTest] cfg keys: nit=${!!cfg.nit} software_id=${!!cfg.software_id} software_pin=${!!cfg.software_pin} technical_key=${!!cfg.technical_key} test_set_id=${!!cfg.test_set_id} cert=${!!cfg.certificate_p12_base64}`);
     logger.info(`[DIAN AutoTest] nit=${cfg.nit} software_id=${cfg.software_id?.substring(0,8)}... test_set_id=${cfg.test_set_id?.substring(0,8)}...`);
 
-    const { count = 1, mode = 'invoices', document_type = 'invoice', employee_id = null } = req.body;
+    const { count = 1, mode = 'invoices', document_type = 'invoice', employee_id = null, adjustment_type = 'replace', predecessor_number = null } = req.body;
+    const isPayrollDoc = document_type === 'payroll' || document_type === 'payroll_adjustment';
 
     // Validaciones (la nómina valida su propio software más abajo)
-    if (!cfg.nit || (document_type !== 'payroll' && !cfg.software_id)) {
+    if (!cfg.nit || (!isPayrollDoc && !cfg.software_id)) {
       return fail(res, 'Configure NIT y Software ID primero');
     }
     if (!cfg.certificate_p12_base64 || cfg.certificate_p12_base64 === '[CONFIGURADO]') {
@@ -1143,6 +1275,22 @@ const sendAutoTestDocuments = async (req, res) => {
     });
     if (!resolution) {
       return fail(res, `No hay resolución de habilitación activa para "${document_type}". Registre una resolución de pruebas primero.`);
+    }
+
+    // Nota de ajuste de nómina de prueba: ajusta una nómina de prueba ya
+    // aceptada en el set. TestSetId: el de esta resolución o el de la
+    // resolución de nómina de pruebas (la DIAN da un solo set de nómina).
+    if (document_type === 'payroll_adjustment') {
+      const payrollRes = await DianResolution.findOne({ where: { tenant_id: req.tenant_id, is_active: true, is_test: true, document_type: 'payroll' } });
+      const testSetId = resolution.test_set_id || payrollRes?.test_set_id;
+      if (!testSetId) {
+        return fail(res, 'Escriba el TestSetId de nómina en la resolución de Nómina electrónica o en la de Nota de ajuste de nómina (Habilitación / Pruebas).');
+      }
+      const results = await require('../../services/dian/dianAutoTestService').sendPayrollAdjustmentTestDocument({
+        tenant, cfg, resolution, testSetId, adjustmentType: adjustment_type, predecessorNumber: predecessor_number,
+      });
+      const ok1 = results.every((r) => r.accepted);
+      return ok(res, { data: results, message: ok1 ? '✅ Nota de ajuste de nómina aceptada por la DIAN en el set de pruebas' : '⚠️ La DIAN no aceptó la nota de ajuste de nómina de prueba.' });
     }
 
     // Nómina: su set de pruebas y su software son propios; no usa la llave
@@ -1601,6 +1749,9 @@ module.exports = {
   updateConfig,
   getResolutions,
   createResolution,
+  getTestResolutionPresets,
+  createTestResolutions,
+  getPayrollTestPredecessors,
   updateResolution,
   deactivateResolution,
   reactivateResolution,
