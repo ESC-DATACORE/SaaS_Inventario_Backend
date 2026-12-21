@@ -32,6 +32,29 @@
  */
 
 const crypto = require('crypto');
+const { DIVIPOLA_DEPARTMENTS } = require('../../data/divipola-colombia');
+
+/**
+ * DepartamentoEstado / LugarTrabajoDepartamentoEstado son el CÓDIGO de la
+ * tabla 5.4.2 (2 dígitos DANE), no el nombre (NIE014, NIE036, NIE051).
+ * dian_config.dept guarda el nombre (la factura lo usa como
+ * CountrySubentity), así que el código sale de los 2 primeros dígitos del
+ * municipio y, si no hay municipio, del nombre del departamento.
+ */
+function departmentCode(cityCode, deptName) {
+  const city = String(cityCode || '').replace(/\D/g, '');
+  if (city.length >= 5) return city.slice(0, 2);
+  const raw = String(deptName || '').trim();
+  if (/^\d{2}$/.test(raw)) return raw;
+  const norm = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim();
+  const n = norm(raw);
+  if (!n) return '';
+  if (n.startsWith('bogota')) return '11';
+  const hit = DIVIPOLA_DEPARTMENTS.find((d) => norm(d.name) === n)
+    || DIVIPOLA_DEPARTMENTS.find((d) => norm(d.name).startsWith(n) || n.startsWith(norm(d.name)));
+  return hit ? hit.code : raw;
+}
 
 /* ──────────────────────────────────────────────────────────
  * Helpers de formato
@@ -553,8 +576,8 @@ function buildPayrollXml({ tenant, employee, period, liquidation, numbering }) {
   // se usa la ubicación del Empleador como fallback razonable — caso típico
   // de PyME donde todos trabajan en la sede única.
   const lugarTrabajoDepartamento = employee.work_city_code
-    ? employee.work_city_code.slice(0, 2)
-    : cfg.dept;
+    ? departmentCode(employee.work_city_code)
+    : departmentCode(cfg.city_code, cfg.dept);
   const lugarTrabajoMunicipio = employee.work_city_code || cfg.city_code;
   const lugarTrabajoDireccion = employee.work_address || cfg.address;
 
@@ -577,7 +600,7 @@ function buildPayrollXml({ tenant, employee, period, liquidation, numbering }) {
       consecutivo: numbering.consecutivo,
       numero: numeroDocumento,
     }),
-    lugarGeneracionXmlXml({ departamentoEstado: cfg.dept, municipioCiudad: cfg.city_code }),
+    lugarGeneracionXmlXml({ departamentoEstado: departmentCode(cfg.city_code, cfg.dept), municipioCiudad: cfg.city_code }),
     proveedorXmlXml({
       razonSocial: cfg.company_name || tenant.company_name,
       nit: cfg.nit, dv: cfg.dv,
@@ -592,7 +615,7 @@ function buildPayrollXml({ tenant, employee, period, liquidation, numbering }) {
     empleadorXml({
       razonSocial: cfg.company_name || tenant.company_name,
       nit: cfg.nit, dv: cfg.dv,
-      departamentoEstado: cfg.dept, municipioCiudad: cfg.city_code, direccion: cfg.address,
+      departamentoEstado: departmentCode(cfg.city_code, cfg.dept), municipioCiudad: cfg.city_code, direccion: cfg.address,
     }),
     trabajadorXml({
       tipoTrabajador: employee.worker_type,
@@ -713,7 +736,7 @@ function buildPayrollAdjustmentXml({ tenant, employee, period, liquidation, numb
     tipoAmbiente,
   });
 
-  const lugarTrabajoDepartamento = employee.work_city_code ? employee.work_city_code.slice(0, 2) : cfg.dept;
+  const lugarTrabajoDepartamento = employee.work_city_code ? departmentCode(employee.work_city_code) : departmentCode(cfg.city_code, cfg.dept);
   const lugarTrabajoMunicipio = employee.work_city_code || cfg.city_code;
   const lugarTrabajoDireccion = employee.work_address || cfg.address;
 
@@ -741,7 +764,7 @@ function buildPayrollAdjustmentXml({ tenant, employee, period, liquidation, numb
       consecutivo: numbering.consecutivo,
       numero: numeroDocumento,
     }),
-    lugarGeneracionXmlXml({ departamentoEstado: cfg.dept, municipioCiudad: cfg.city_code }),
+    lugarGeneracionXmlXml({ departamentoEstado: departmentCode(cfg.city_code, cfg.dept), municipioCiudad: cfg.city_code }),
     proveedorXmlXml({
       razonSocial: cfg.company_name || tenant.company_name,
       nit: cfg.nit, dv: cfg.dv,
@@ -760,7 +783,7 @@ function buildPayrollAdjustmentXml({ tenant, employee, period, liquidation, numb
     empleadorXml({
       razonSocial: cfg.company_name || tenant.company_name,
       nit: cfg.nit, dv: cfg.dv,
-      departamentoEstado: cfg.dept, municipioCiudad: cfg.city_code, direccion: cfg.address,
+      departamentoEstado: departmentCode(cfg.city_code, cfg.dept), municipioCiudad: cfg.city_code, direccion: cfg.address,
     }),
     trabajadorXml({
       tipoTrabajador: employee.worker_type,
@@ -835,6 +858,7 @@ function buildPayrollAdjustmentXml({ tenant, employee, period, liquidation, numb
 }
 
 module.exports = {
+  departmentCode,
   buildCune,
   buildPayrollXml,
   buildPayrollAdjustmentXml,
