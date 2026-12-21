@@ -72,6 +72,8 @@ const TenantMetaConfig = sequelize.define(
       comment: 'Token cifrado (enc:v1:...) de larga duración — Meta / Embedded Signup',
     },
     own_token_expires_at: { type: DataTypes.DATE, allowNull: true },
+    // PIN de dos pasos (cifrado) con que Pitbox registró el número en la Cloud API.
+    own_wa_pin: { type: DataTypes.TEXT, allowNull: true },
     own_token_is_permanent: {
       type: DataTypes.BOOLEAN,
       allowNull: false,

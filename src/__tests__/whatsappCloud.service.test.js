@@ -29,6 +29,7 @@ jest.mock('../services/meta/metaClient', () => ({
   listWabaPhoneNumbers: jest.fn(),
   requestCoexistenceSync: jest.fn(),
   subscribeAppToWaba: jest.fn(),
+  registerPhoneNumber: jest.fn().mockResolvedValue({ success: true }),
   getMediaUrl: jest.fn(),
   downloadMedia: jest.fn(),
 }));

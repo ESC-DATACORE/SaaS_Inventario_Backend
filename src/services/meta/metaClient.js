@@ -514,6 +514,20 @@ async function requestCoexistenceSync({ phoneNumberId, accessToken, syncType = '
   return data;
 }
 
+/**
+ * Registra el número en la Cloud API con su PIN de verificación en dos pasos.
+ * Lo exige Meta para un número NUEVO conectado por Embedded Signup; sin esto
+ * queda "Pendiente" y no envía. No aplica a coexistencia (app del celular).
+ */
+async function registerPhoneNumber({ phoneNumberId, accessToken, pin }) {
+  const { data } = await axios.post(
+    `${GRAPH_BASE_URL}/${phoneNumberId}/register`,
+    { messaging_product: 'whatsapp', pin },
+    { headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' }, timeout: 20000 }
+  );
+  return data;
+}
+
 /** Suscribe la App a los webhooks de la WABA; sin esto no llegan mensajes. */
 async function subscribeAppToWaba(wabaId, accessToken) {
   const { data } = await axios.post(
@@ -525,6 +539,7 @@ async function subscribeAppToWaba(wabaId, accessToken) {
 }
 
 module.exports = {
+  registerPhoneNumber,
   GRAPH_BASE_URL,
   GRAPH_VERSION,
   getConfig,

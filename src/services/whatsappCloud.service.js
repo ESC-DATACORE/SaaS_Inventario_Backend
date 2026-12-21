@@ -2,6 +2,7 @@
 const { Op, fn, col, where: sqlWhere } = require('sequelize');
 const logger = require('../config/logger') || console;
 const metaClient = require('./meta/metaClient');
+const crypto = require('crypto');
 const { encryptToken, decryptToken } = require('../utils/metaTokenCrypto');
 const { TenantMetaConfig, Tenant, Customer } = require('../models');
 const { runWithTenantSchema } = require('../config/tenantContext');
@@ -117,6 +118,30 @@ async function startCoexistenceSync({ config, phoneNumberId, accessToken }) {
 }
 
 /**
+ * Un número que no está en la app del celular (sin coexistencia) y que Meta
+ * todavía no tiene en la Cloud API (platform_type distinto de CLOUD_API)
+ * debe registrarse con un PIN de dos pasos; si no, queda "Pendiente" y no
+ * envía. Pasa con Embedded Signup y con un número real agregado en el panel
+ * de Meta y conectado con token. Reutiliza el PIN guardado; devuelve el PIN
+ * cifrado a guardar. Un error de Meta corta la conexión.
+ */
+async function ensureCloudApiRegistered({ config, ownedNumber, coexistence, accessToken, tenantId }) {
+  const encrypted = config.own_wa_pin || null;
+  if (coexistence || ownedNumber?.platform_type === 'CLOUD_API') return encrypted;
+  const pin = encrypted ? decryptToken(encrypted) : String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  try {
+    await metaClient.registerPhoneNumber({ phoneNumberId: String(ownedNumber.id), accessToken, pin });
+  } catch (e) {
+    const message = e.response?.data?.error?.error_user_msg || e.response?.data?.error?.message || e.message;
+    logger.error(`[WA Cloud] register ${ownedNumber.id} tenant=${tenantId}: ${message}`);
+    const err = new Error(`Meta no pudo activar el número en la API: ${message}`);
+    err.status = 400;
+    throw err;
+  }
+  return encryptToken(pin);
+}
+
+/**
  * Completa Embedded Signup: guarda WABA + phone_number_id + token cifrado.
  */
 async function completeEmbeddedSignup({
@@ -187,6 +212,9 @@ async function completeEmbeddedSignup({
   await metaClient.subscribeAppToWaba(wabaId, access_token);
 
   const [config] = await TenantMetaConfig.findOrCreate({ where: { tenant_id: tenantId } });
+
+  const encryptedPin = await ensureCloudApiRegistered({ config, ownedNumber, coexistence: realCoexistence, accessToken: access_token, tenantId });
+
   await config.update({
     provider_mode: config.provider_mode || 'own',
     is_active: true,
@@ -197,6 +225,7 @@ async function completeEmbeddedSignup({
     own_access_token: encryptToken(access_token),
     own_token_expires_at: expires_in ? new Date(Date.now() + expires_in * 1000) : null,
     wa_coexistence: realCoexistence,
+    own_wa_pin: encryptedPin,
     connected_at: new Date(),
     disconnected_at: null,
     last_error: null,
@@ -293,6 +322,7 @@ async function connectWithToken({
   const realCoexistence = isOnBusinessApp(ownedNumber, coexistence);
 
   const [config] = await TenantMetaConfig.findOrCreate({ where: { tenant_id: tenantId } });
+  const encryptedPin = await ensureCloudApiRegistered({ config, ownedNumber, coexistence: realCoexistence, accessToken, tenantId });
   await config.update({
     provider_mode: config.provider_mode || 'own',
     is_active: true,
@@ -300,6 +330,7 @@ async function connectWithToken({
     own_waba_id: String(wabaId),
     own_phone_number_id: String(phoneNumberId),
     own_display_phone: ownedNumber.display_phone_number || displayPhone || null,
+    own_wa_pin: encryptedPin,
     own_access_token: encryptToken(accessToken),
     own_token_expires_at: tokenInfo?.never_expires ? null : (tokenInfo?.expires_at || null),
     own_token_is_permanent: isPermanent,

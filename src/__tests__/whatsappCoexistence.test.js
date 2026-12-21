@@ -58,7 +58,7 @@ beforeEach(() => {
   ]);
   // Como axios real: un 4xx rechaza salvo que validateStatus lo acepte.
   axios.post.mockImplementation(async (url, body, options = {}) => {
-    const name = url.endsWith('/subscribed_apps') ? 'subscribe' : body.sync_type;
+    const name = url.endsWith('/subscribed_apps') ? 'subscribe' : url.endsWith('/register') ? `register:${body.pin}` : body.sync_type;
     calls.push(name);
     if (failures[name] && !options.validateStatus?.(400)) {
       const err = new Error('Request failed with status code 400');
@@ -128,6 +128,51 @@ describe('completeEmbeddedSignup en coexistencia', () => {
     expect(calls).toContain('history');
     expect(row.wa_history_synced_at).toBeInstanceOf(Date);
     expect(row.last_error).toContain('contactos rechazados');
+  });
+});
+
+describe('completeEmbeddedSignup con número nuevo (sin app del celular)', () => {
+  beforeEach(() => {
+    metaClient.listWabaPhoneNumbers.mockResolvedValue([
+      { id: PHONE_ID, display_phone_number: '+57 312 7015268', is_on_biz_app: false },
+    ]);
+  });
+
+  it('registra el número con un PIN de 6 dígitos, lo guarda cifrado y no pide sync', async () => {
+    await signup({ coexistence: false });
+    const reg = calls.find((c) => c.startsWith('register:'));
+    expect(reg).toMatch(/^register:\d{6}$/);
+    expect(calls).not.toContain('history');
+    expect(row.own_wa_pin).toMatch(/^enc:/);
+    expect(row.wa_coexistence).toBe(false);
+  });
+
+  it('no vuelve a registrar un número que Meta ya tiene en la Cloud API', async () => {
+    metaClient.listWabaPhoneNumbers.mockResolvedValue([
+      { id: PHONE_ID, display_phone_number: '+57 312 7015268', is_on_biz_app: false, platform_type: 'CLOUD_API' },
+    ]);
+    await signup({ coexistence: false });
+    expect(calls.some((c) => c.startsWith('register:'))).toBe(false);
+  });
+
+  it('con token también registra un número real que aún no está en la Cloud API', async () => {
+    jest.spyOn(metaClient, 'debugToken').mockResolvedValue({ valid: true, never_expires: true });
+    await waCloud.connectWithToken({ tenantId: 't1', accessToken: 'tok', wabaId: WABA_ID, phoneNumberId: PHONE_ID, coexistence: false });
+    expect(calls.find((c) => c.startsWith('register:'))).toMatch(/^register:\d{6}$/);
+    expect(row.own_wa_pin).toMatch(/^enc:/);
+  });
+
+  it('si Meta no registra el número, no lo deja conectado', async () => {
+    axios.post.mockImplementation(async (url) => {
+      if (url.endsWith('/register')) {
+        const err = new Error('400');
+        err.response = { status: 400, data: { error: { message: 'Invalid PIN' } } };
+        throw err;
+      }
+      return { data: { success: true } };
+    });
+    await expect(signup({ coexistence: false })).rejects.toThrow(/Invalid PIN/);
+    expect(row.own_phone_number_id).toBeUndefined();
   });
 });
 
