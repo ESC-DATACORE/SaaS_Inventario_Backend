@@ -1242,6 +1242,37 @@ const getHabilitacionStatus = async (req, res) => {
   }
 };
 
+// Resumen de un lote de nóminas / notas de prueba: aceptadas, en proceso
+// (la DIAN aún valida; se consultan con "Consultar pendientes") y fallidas.
+function payrollBatchMessage(results, label) {
+  const acc = results.filter((r) => r.accepted).length;
+  const pend = results.filter((r) => r.pending).length;
+  const bad = results.length - acc - pend;
+  const parts = [`${acc}/${results.length} ${label} aceptada(s)`];
+  if (pend) parts.push(`${pend} en proceso de validación en la DIAN (use "Consultar pendientes" en un minuto)`);
+  if (bad) parts.push(`${bad} con error o rechazo`);
+  return `${bad ? '⚠️' : pend ? '⏳' : '✅'} ${parts.join(' · ')}`;
+}
+
+/**
+ * POST /api/dian/payroll-test-status/refresh
+ * Consulta de nuevo en la DIAN las nóminas y notas de ajuste de prueba que
+ * quedaron "en proceso de validación".
+ */
+const refreshPayrollTestStatus = async (req, res) => {
+  try {
+    const tenant = await Tenant.findByPk(req.tenant_id);
+    const cfg = tenant?.dian_config || {};
+    if (!cfg.certificate_p12_base64) return fail(res, 'Configure el certificado digital antes de consultar.');
+    const results = await require('../../services/dian/dianAutoTestService').refreshPayrollTestStatuses({ tenant, cfg });
+    if (!results.length) return ok(res, { data: [], message: 'No hay nóminas ni notas de prueba pendientes de respuesta.' });
+    return ok(res, { data: results, message: payrollBatchMessage(results, 'pendiente(s)') });
+  } catch (e) {
+    logger.error('[DIAN] Error consultando pendientes de nómina:', e);
+    fail(res, e.message || 'Error consultando la DIAN', 500);
+  }
+};
+
 /* ──────────────────────────────────────────────────────────
  * POST /api/dian/send-auto-test
  * Genera y envía documentos de prueba sintéticos al set de pruebas
@@ -1287,10 +1318,9 @@ const sendAutoTestDocuments = async (req, res) => {
         return fail(res, 'Escriba el TestSetId de nómina en la resolución de Nómina electrónica o en la de Nota de ajuste de nómina (Habilitación / Pruebas).');
       }
       const results = await require('../../services/dian/dianAutoTestService').sendPayrollAdjustmentTestDocument({
-        tenant, cfg, resolution, testSetId, adjustmentType: adjustment_type, predecessorNumber: predecessor_number,
+        tenant, cfg, resolution, testSetId, adjustmentType: adjustment_type, predecessorNumber: predecessor_number, count,
       });
-      const ok1 = results.every((r) => r.accepted);
-      return ok(res, { data: results, message: ok1 ? '✅ Nota de ajuste de nómina aceptada por la DIAN en el set de pruebas' : '⚠️ La DIAN no aceptó la nota de ajuste de nómina de prueba.' });
+      return ok(res, { data: results, message: payrollBatchMessage(results, 'nota(s) de ajuste') });
     }
 
     // Nómina: su set de pruebas y su software son propios; no usa la llave
@@ -1300,9 +1330,8 @@ const sendAutoTestDocuments = async (req, res) => {
       if (!resolution.test_set_id) {
         return fail(res, 'Escriba el TestSetId de nómina en la resolución de Nómina electrónica (Habilitación / Pruebas). Se obtiene en el portal de habilitación de la DIAN.');
       }
-      const results = await require('../../services/dian/dianAutoTestService').sendPayrollTestDocument({ tenant, cfg, resolution, employeeId: employee_id });
-      const ok1 = results.every((r) => r.accepted);
-      return ok(res, { data: results, message: ok1 ? '✅ Documento de nómina aceptado por la DIAN en el set de pruebas' : '⚠️ La DIAN no aceptó el documento de nómina de prueba.' });
+      const results = await require('../../services/dian/dianAutoTestService').sendPayrollTestDocument({ tenant, cfg, resolution, employeeId: employee_id, count });
+      return ok(res, { data: results, message: payrollBatchMessage(results, 'nómina(s)') });
     }
 
     // La llave técnica y el test_set_id pueden venir de la resolución propia
@@ -1745,6 +1774,7 @@ const getDivipola = async (req, res) => {
 };
 
 module.exports = {
+  refreshPayrollTestStatus,
   getConfig,
   updateConfig,
   getResolutions,

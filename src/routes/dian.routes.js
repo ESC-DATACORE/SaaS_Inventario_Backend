@@ -31,6 +31,7 @@ router.get('/resolutions',                  mgmt, ctrl.getResolutions);
 router.get('/resolutions/test-presets',     mgmt, ctrl.getTestResolutionPresets);
 router.post('/resolutions/test-presets',    mgmt, notAssistant, ctrl.createTestResolutions);
 router.get('/payroll-test-predecessors',    mgmt, ctrl.getPayrollTestPredecessors);
+router.post('/payroll-test-status/refresh', mgmt, notAssistant, ctrl.refreshPayrollTestStatus);
 router.post('/resolutions',                 mgmt, notAssistant, ctrl.createResolution);
 router.put('/resolutions/:id',              mgmt, notAssistant, ctrl.updateResolution);
 router.delete('/resolutions/:id',           mgmt, notAssistant, ctrl.deactivateResolution);

@@ -273,7 +273,7 @@ async function sendNominaSync({ xmlContent, nit, documentNumber, p12Base64, pass
   return parseSoapResponse(r.body);
 }
 
-async function sendTestSetAsync({ xmlContent, nit, invoiceNumber, testSetId, p12Base64, password, environment = 'test' }) {
+async function sendTestSetAsync({ xmlContent, nit, invoiceNumber, testSetId, p12Base64, password, environment = 'test', pollRetries = 12 }) {
   const zipBuf = createZip(Buffer.from(xmlContent,'utf8'), `${nit}${invoiceNumber}.xml`);
   const r = await signedCall({ p12Base64, password, environment, actionName: 'SendTestSetAsync',
     bodyContent: bodySendTestSetAsync(`${nit}${invoiceNumber}.zip`, zipBuf.toString('base64'), testSetId) });
@@ -295,7 +295,7 @@ async function sendTestSetAsync({ xmlContent, nit, invoiceNumber, testSetId, p12
     return parsed;
   }
   logger.info(`[DIAN] ZipKey=${zipKey} - polling`);
-  return pollGetStatusZip({ zipKey, p12Base64, password, environment });
+  return pollGetStatusZip({ zipKey, p12Base64, password, environment, maxRetries: pollRetries });
 }
 
 // La respuesta de SendTestSetAsync es
@@ -311,17 +311,30 @@ function extractZipKey(body) {
   return null;
 }
 
-async function pollGetStatusZip({ zipKey, p12Base64, password, environment, maxRetries = 12, delayMs = 3000 }) {
+// GetStatusZip responde StatusCode 0 ("En proceso de validación") o sin
+// código mientras la DIAN no termina; un 99 sin errores también es
+// intermedio. Solo eso se vuelve a consultar: un 99 con reglas es final.
+function isPendingStatus(result) {
+  if (!result || result.isFault) return false;
+  const code = result.statusCode;
+  if (code === null || code === undefined || code === '' || code === '0') return true;
+  if (/en proceso/i.test(result.statusDescription || '')) return true;
+  return code === '99' && !(result.errors || []).length;
+}
+
+async function pollGetStatusZip({ zipKey, p12Base64, password, environment, maxRetries = 12, delayMs = 4000 }) {
+  let result;
   for (let i = 1; i <= maxRetries; i++) {
-    const result = await getStatusZip({ zipKey, p12Base64, password, environment });
+    result = await getStatusZip({ zipKey, p12Base64, password, environment });
     result.zipKey = zipKey;
-    if ((result.statusCode === '99' || result.statusCode === null) && i < maxRetries) {
+    result.pending = isPendingStatus(result);
+    if (result.pending && i < maxRetries) {
       await new Promise(r => setTimeout(r, delayMs));
       continue;
     }
     return result;
   }
-  return { isValid: false, statusCode: 'TIMEOUT', statusDescription: 'Timeout DIAN', raw: '' };
+  return result;
 }
 
 /**
@@ -349,6 +362,6 @@ module.exports = {
   getStatus, getStatusZip, getNumberingRange, sendBillSync, sendTestSetAsync,
   sendNominaSync,
   sendEventUpdateStatus, getXmlByDocumentKey,
-  extractZipKey,
+  extractZipKey, isPendingStatus, pollGetStatusZip,
   signedCall,
 };

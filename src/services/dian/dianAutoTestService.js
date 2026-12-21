@@ -301,7 +301,7 @@ async function sendFullHabilitacionSet({ tenant, cfg, resolution: resolutionPara
  * forma de habilitar era emitir un periodo real en pruebas, que quedaba
  * Emitido y con su asiento contable.
  * ───────────────────────────────────────────────────────────── */
-async function sendPayrollTestDocument({ tenant, cfg, resolution: resolutionParam, employeeId = null }) {
+async function sendOnePayrollTestDocument({ tenant, cfg, resolution: resolutionParam, employeeId = null, index = 1 }) {
   ({ tenant, cfg } = forceTestEnvironment(tenant, cfg));
   const { DianEvent, DianResolution, Employee } = require('../../models');
   const { liquidarEmpleado } = require('../payroll/payrollService');
@@ -346,9 +346,10 @@ async function sendPayrollTestDocument({ tenant, cfg, resolution: resolutionPara
     const dianResponse = await dianApiService.sendTestSetAsync({
       xmlContent: signedXml, nit: cfg.nit, invoiceNumber: numero, testSetId: resolution.test_set_id,
       p12Base64: cfg.certificate_p12_base64, password: cfg.certificate_password, environment: 'test',
+      // ~30 s por documento: lo que siga en proceso se consulta luego.
+      pollRetries: 8,
     });
-    const accepted = dianResponse.isValid || dianResponse.statusCode === '00';
-    const status = accepted ? 'accepted' : (dianResponse.statusCode ? 'rejected' : 'error');
+    const outcome = payrollTestOutcome(dianResponse);
     await DianEvent.create({
       tenant_id: tenant.id, sale_id: null,
       event_type: 'SendTestSetAsync', document_type: 'Payroll',
@@ -356,23 +357,45 @@ async function sendPayrollTestDocument({ tenant, cfg, resolution: resolutionPara
       // El XML firmado: la nota de ajuste de prueba toma de aquí la fecha de
       // generación, el trabajador y el periodo del documento que ajusta.
       request_xml: signedXml,
-      response_raw: dianResponse.raw, status,
-      error_message: accepted ? null : (dianResponse.statusMessage || dianResponse.statusDescription),
+      response_raw: withZipKey(dianResponse), status: outcome.status,
+      error_message: outcome.errorMessage,
       is_test: true,
     }).catch((e) => logger.error('[DIAN AutoTest] Error guardando DianEvent:', e.message));
 
-    return [{
-      index: 1, type: 'nomina', invoiceNumber: numero, cufe: built.cune, accepted, signed: true, status,
+    return {
+      index, type: 'nomina', invoiceNumber: numero, cufe: built.cune, accepted: outcome.accepted, pending: outcome.pending, signed: true, status: outcome.status,
       employee: [employee.first_name, employee.first_surname].filter(Boolean).join(' '),
       statusCode: dianResponse.statusCode, statusDescription: dianResponse.statusDescription,
       statusMessage: dianResponse.statusMessage, errors: dianResponse.errors || [],
-      isFault: !accepted, rawPreview: dianResponse.raw?.substring(0, 1500) || null,
-    }];
+      isFault: !outcome.accepted && !outcome.pending, rawPreview: dianResponse.raw?.substring(0, 1500) || null,
+    };
   } catch (err) {
     if (!transaction.finished) await transaction.rollback();
     logger.error('[DIAN AutoTest] Error nómina:', err.message);
-    return [{ index: 1, type: 'nomina', invoiceNumber: numero, accepted: false, signed: false, error: err.message, isFault: true }];
+    return { index, type: 'nomina', invoiceNumber: numero, accepted: false, signed: false, error: err.message, isFault: true };
   }
+}
+
+/**
+ * Envía `count` nóminas de prueba (1-4) una tras otra, repartidas entre los
+ * empleados activos (si hay menos empleados que documentos, se repiten: el
+ * set solo exige documentos válidos y distintos, y cada uno lleva su número
+ * y CUNE). Con employeeId, todas a ese empleado.
+ */
+async function sendPayrollTestDocument({ tenant, cfg, resolution, employeeId = null, count = 1 }) {
+  const { Employee } = require('../../models');
+  const n = Math.min(Math.max(parseInt(count, 10) || 1, 1), PAYROLL_TEST_MAX_BATCH);
+  const employees = employeeId ? [{ id: employeeId }] : await Employee.findAll({
+    where: { tenant_id: tenant.id, is_active: true }, attributes: ['id'], order: [['created_at', 'ASC']],
+  });
+  const results = [];
+  for (let i = 0; i < n; i++) {
+    const emp = employees.length ? employees[i % employees.length].id : null;
+    const r = await sendOnePayrollTestDocument({ tenant, cfg, resolution, employeeId: emp, index: i + 1 });
+    results.push(r);
+    if (!r.signed) break; // error antes de enviar (config, empleado…): no repetirlo n veces
+  }
+  return results;
 }
 
 /* ─────────────────────────────────────────────────────────────
@@ -393,6 +416,71 @@ async function sendPayrollTestDocument({ tenant, cfg, resolution: resolutionPara
  * Reemplazar: repite la liquidación del mismo trabajador y periodo del
  * documento original. Eliminar: solo identifica el documento a anular.
  * ───────────────────────────────────────────────────────────── */
+/* Resultado de un envío al set de nómina. StatusCode 0 / sin código =
+ * la DIAN todavía valida: queda 'sent' (pendiente) y se consulta luego con
+ * refreshPayrollTestStatuses; no es un rechazo. */
+const PAYROLL_TEST_MAX_BATCH = 4;
+function payrollTestOutcome(r) {
+  const accepted = !!(r.isValid || r.statusCode === '00');
+  const pending = !accepted && (r.pending === true || require('./dianApiService').isPendingStatus(r)) && !!r.zipKey;
+  const status = accepted ? 'accepted' : pending ? 'sent' : (r.statusCode ? 'rejected' : 'error');
+  const errorMessage = accepted ? null
+    : pending ? 'En proceso de validación en la DIAN: use "Consultar pendientes".'
+    : (r.statusMessage || r.statusDescription);
+  return { accepted, pending, status, errorMessage };
+}
+// El ZipKey se guarda con la respuesta para volver a consultar el estado.
+const withZipKey = (r) => (r.zipKey ? `<!--ZipKey:${r.zipKey}-->` : '') + (r.raw || '');
+const zipKeyOf = (raw) => (String(raw || '').match(/<!--ZipKey:([^>]+?)-->/) || [])[1] || null;
+
+/**
+ * Vuelve a consultar en la DIAN las nóminas y notas de ajuste de prueba que
+ * quedaron "en proceso" (status 'sent', o 'rejected' con "En proceso de
+ * validación" de antes de esta corrección). Con ZipKey usa GetStatusZip; sin
+ * él, GetStatus con el CUNE.
+ */
+async function refreshPayrollTestStatuses({ tenant, cfg }) {
+  ({ tenant, cfg } = forceTestEnvironment(tenant, cfg));
+  const { DianEvent } = require('../../models');
+  const { Op } = require('sequelize');
+  const dianApiService = require('./dianApiService');
+  const events = await DianEvent.findAll({
+    where: {
+      tenant_id: tenant.id, is_test: true, event_type: 'SendTestSetAsync',
+      document_type: { [Op.in]: ['Payroll', 'PayrollAdjustment'] },
+      [Op.or]: [
+        { status: 'sent' },
+        { status: 'rejected', error_message: { [Op.iLike]: 'En proceso de validaci%' } },
+      ],
+    },
+    order: [['created_at', 'ASC']],
+  });
+  const creds = { p12Base64: cfg.certificate_p12_base64, password: cfg.certificate_password, environment: 'test' };
+  const results = [];
+  for (const ev of events) {
+    try {
+      const zipKey = zipKeyOf(ev.response_raw);
+      let r = zipKey
+        ? await dianApiService.getStatusZip({ zipKey, ...creds })
+        : await dianApiService.getStatus({ cufe: ev.cufe, ...creds });
+      r.zipKey = zipKey || ev.cufe;
+      const outcome = payrollTestOutcome(r);
+      await ev.update({ status: outcome.status, error_message: outcome.errorMessage, response_raw: withZipKey({ zipKey, raw: r.raw }) });
+      results.push({
+        type: ev.document_type === 'Payroll' ? 'nomina' : 'nota_ajuste_nomina',
+        invoiceNumber: ev.invoice_number, cufe: ev.cufe, status: outcome.status,
+        accepted: outcome.accepted, pending: outcome.pending,
+        statusCode: r.statusCode, statusDescription: r.statusDescription,
+        statusMessage: r.statusMessage, errors: r.errors || [],
+        isFault: !outcome.accepted && !outcome.pending, rawPreview: r.raw?.substring(0, 1500) || null,
+      });
+    } catch (err) {
+      results.push({ invoiceNumber: ev.invoice_number, accepted: false, error: err.message, isFault: true });
+    }
+  }
+  return results;
+}
+
 const xmlAttr = (xml, tag, attr) => {
   const m = String(xml || '').match(new RegExp(`<${tag}\\b[^>]*\\s${attr}="([^"]*)"`));
   return m ? m[1] : null;
@@ -423,7 +511,7 @@ async function payrollTestPredecessors(tenantId) {
     }));
 }
 
-async function sendPayrollAdjustmentTestDocument({ tenant, cfg, resolution: resolutionParam, testSetId, adjustmentType = 'replace', predecessorNumber = null }) {
+async function sendOnePayrollAdjustmentTestDocument({ tenant, cfg, resolution: resolutionParam, testSetId, adjustmentType = 'replace', predecessorNumber = null, index = 1 }) {
   ({ tenant, cfg } = forceTestEnvironment(tenant, cfg));
   const { DianEvent, DianResolution, Employee } = require('../../models');
   const { liquidarEmpleado } = require('../payroll/payrollService');
@@ -476,32 +564,50 @@ async function sendPayrollAdjustmentTestDocument({ tenant, cfg, resolution: reso
     const dianResponse = await dianApiService.sendTestSetAsync({
       xmlContent: signedXml, nit: cfg.nit, invoiceNumber: numero, testSetId,
       p12Base64: cfg.certificate_p12_base64, password: cfg.certificate_password, environment: 'test',
+      // ~30 s por documento: lo que siga en proceso se consulta luego.
+      pollRetries: 8,
     });
-    const accepted = dianResponse.isValid || dianResponse.statusCode === '00';
-    const status = accepted ? 'accepted' : (dianResponse.statusCode ? 'rejected' : 'error');
+    const outcome = payrollTestOutcome(dianResponse);
     await DianEvent.create({
       tenant_id: tenant.id, sale_id: null,
       event_type: 'SendTestSetAsync', document_type: 'PayrollAdjustment',
       invoice_number: numero, cufe: built.cune,
       request_xml: signedXml,
-      response_raw: dianResponse.raw, status,
-      error_message: accepted ? null : (dianResponse.statusMessage || dianResponse.statusDescription),
+      response_raw: withZipKey(dianResponse), status: outcome.status,
+      error_message: outcome.errorMessage,
       is_test: true,
     }).catch((e) => logger.error('[DIAN AutoTest] Error guardando DianEvent:', e.message));
 
-    return [{
-      index: 1, type: 'nota_ajuste_nomina', invoiceNumber: numero, cufe: built.cune, accepted, signed: true, status,
+    return {
+      index, type: 'nota_ajuste_nomina', invoiceNumber: numero, cufe: built.cune, accepted: outcome.accepted, pending: outcome.pending, signed: true, status: outcome.status,
       predecessor: pred.number, adjustment_type: adjustmentType,
       employee: [employee.first_name, employee.first_surname].filter(Boolean).join(' '),
       statusCode: dianResponse.statusCode, statusDescription: dianResponse.statusDescription,
       statusMessage: dianResponse.statusMessage, errors: dianResponse.errors || [],
-      isFault: !accepted, rawPreview: dianResponse.raw?.substring(0, 1500) || null,
-    }];
+      isFault: !outcome.accepted && !outcome.pending, rawPreview: dianResponse.raw?.substring(0, 1500) || null,
+    };
   } catch (err) {
     if (!transaction.finished) await transaction.rollback();
     logger.error('[DIAN AutoTest] Error nota de ajuste de nómina:', err.message);
-    return [{ index: 1, type: 'nota_ajuste_nomina', invoiceNumber: numero, predecessor: pred.number, accepted: false, signed: false, error: err.message, isFault: true }];
+    return { index, type: 'nota_ajuste_nomina', invoiceNumber: numero, predecessor: pred.number, accepted: false, signed: false, error: err.message, isFault: true };
   }
 }
 
-module.exports = { sendTestDocuments, sendFullHabilitacionSet, sendPayrollTestDocument, sendPayrollAdjustmentTestDocument, payrollTestPredecessors };
+/**
+ * Envía `count` notas de ajuste de prueba (1-4), cada una sobre la
+ * siguiente nómina aceptada sin nota (o solo la indicada en
+ * predecessorNumber). Se detiene cuando no quedan nóminas por ajustar.
+ */
+async function sendPayrollAdjustmentTestDocument({ count = 1, predecessorNumber = null, ...rest }) {
+  const n = predecessorNumber ? 1 : Math.min(Math.max(parseInt(count, 10) || 1, 1), PAYROLL_TEST_MAX_BATCH);
+  const results = [];
+  for (let i = 0; i < n; i++) {
+    if (i > 0 && !(await payrollTestPredecessors(rest.tenant.id)).length) break;
+    const r = await sendOnePayrollAdjustmentTestDocument({ ...rest, predecessorNumber, index: i + 1 });
+    results.push(r);
+    if (!r.signed) break;
+  }
+  return results;
+}
+
+module.exports = { sendTestDocuments, sendFullHabilitacionSet, sendPayrollTestDocument, sendPayrollAdjustmentTestDocument, payrollTestPredecessors, refreshPayrollTestStatuses, payrollTestOutcome };
