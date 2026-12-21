@@ -13,7 +13,7 @@ const MetaConfig = require('../../models/payments/MetaConfig');
 const TenantMetaConfig = require('../../models/payments/TenantMetaConfig');
 const logger = require('../../config/logger') || console;
 
-const GRAPH_VERSION = process.env.META_GRAPH_VERSION || 'v21.0';
+const GRAPH_VERSION = process.env.META_GRAPH_VERSION || 'v24.0';
 const GRAPH_BASE_URL = `https://graph.facebook.com/${GRAPH_VERSION}`;
 
 async function getConfig() {
