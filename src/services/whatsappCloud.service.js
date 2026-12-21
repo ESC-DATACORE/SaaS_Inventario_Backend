@@ -3,6 +3,7 @@ const { Op, fn, col, where: sqlWhere } = require('sequelize');
 const logger = require('../config/logger') || console;
 const metaClient = require('./meta/metaClient');
 const crypto = require('crypto');
+const { normalizeWhatsAppMedia } = require('./whatsappMediaNormalize');
 const { encryptToken, decryptToken } = require('../utils/metaTokenCrypto');
 const { TenantMetaConfig, Tenant, Customer } = require('../models');
 const { runWithTenantSchema } = require('../config/tenantContext');
@@ -1092,6 +1093,11 @@ async function sendMediaFromTenant({
   source = 'api',
 }) {
   to = normalizePhone(to);
+  // Formato que Meta acepta (audio webm del navegador → ogg/opus, imagen → JPEG).
+  // Se hace antes de guardar la copia para que lo almacenado sea lo enviado.
+  ({ buffer: fileBuffer, mimeType, filename, type } = await normalizeWhatsAppMedia({
+    type, buffer: fileBuffer, mimeType, filename,
+  }));
   const demoMode = await isDemoMode(tenantId);
   const tenant = await Tenant.findByPk(tenantId);
   const { uploadToCloudinary } = require('../utils/uploadToCloudinary');

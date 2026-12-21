@@ -795,9 +795,14 @@ const sendConversationMedia = async (req, res) => {
     res.json({ success: true, data });
   } catch (error) {
     logger.error('[WA Cloud] send media:', error.response?.data || error.message);
-    res.status(error.status || 500).json({
+    // Meta suele dar un mensaje genérico ("Invalid parameter"); el detalle va en error_user_msg / error_data.
+    const metaErr = error.response?.data?.error;
+    const metaMsg = metaErr
+      ? `WhatsApp rechazó el archivo: ${metaErr.error_user_msg || metaErr.error_data?.details || metaErr.message}`
+      : null;
+    res.status(error.status || (metaErr ? 400 : 500)).json({
       success: false,
-      message: error.response?.data?.error?.message || error.message || 'Error al enviar archivo',
+      message: metaMsg || error.message || 'Error al enviar archivo',
     });
   }
 };
