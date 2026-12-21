@@ -279,10 +279,18 @@ async function sendTestSetAsync({ xmlContent, nit, invoiceNumber, testSetId, p12
     bodyContent: bodySendTestSetAsync(`${nit}${invoiceNumber}.zip`, zipBuf.toString('base64'), testSetId) });
 
   logger.info(`[DIAN] SendTestSetAsync HTTP=${r.statusCode}`);
-  const zipKey = parseXmlValue(r.body,'SendTestSetAsyncResult') || parseXmlValue(r.body,'ZipKey') ||
-                 parseXmlValue(r.body,'string') || parseXmlValue(r.body,'trackId');
+  const zipKey = extractZipKey(r.body);
   if (!zipKey) {
     const parsed = parseSoapResponse(r.body);
+    // Sin ZipKey la DIAN rechazó el envío al recibirlo: los motivos vienen
+    // en ErrorMessageList (XmlParamsResponseDto/ProcessedMessage).
+    const receiptErrors = [...String(r.body || '').matchAll(/<(?:[a-zA-Z0-9_]+:)?ProcessedMessage>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?ProcessedMessage>/g)]
+      .map((m) => m[1].trim()).filter(Boolean);
+    if (!parsed.isFault && receiptErrors.length) {
+      parsed.isValid = false;
+      parsed.statusMessage = receiptErrors.join(' | ');
+      parsed.errors = receiptErrors;
+    }
     parsed.raw = r.body || `HTTP ${r.statusCode}`;
     return parsed;
   }
@@ -290,9 +298,23 @@ async function sendTestSetAsync({ xmlContent, nit, invoiceNumber, testSetId, p12
   return pollGetStatusZip({ zipKey, p12Base64, password, environment });
 }
 
+// La respuesta de SendTestSetAsync es
+//   <SendTestSetAsyncResult xmlns:b=… xmlns:i=…><b:ErrorMessageList i:nil="true"/><b:ZipKey>uuid</b:ZipKey></SendTestSetAsyncResult>
+// Solo sirve el texto de ZipKey: tomar el contenido completo del Result
+// mandaba XML (con el prefijo i: sin declarar) como trackId de GetStatusZip.
+function extractZipKey(body) {
+  const xml = String(body || '');
+  for (const tag of ['ZipKey', 'SendTestSetAsyncResult', 'trackId']) {
+    const v = parseXmlValue(xml, tag);
+    if (v && !v.includes('<')) return v;
+  }
+  return null;
+}
+
 async function pollGetStatusZip({ zipKey, p12Base64, password, environment, maxRetries = 12, delayMs = 3000 }) {
   for (let i = 1; i <= maxRetries; i++) {
     const result = await getStatusZip({ zipKey, p12Base64, password, environment });
+    result.zipKey = zipKey;
     if ((result.statusCode === '99' || result.statusCode === null) && i < maxRetries) {
       await new Promise(r => setTimeout(r, delayMs));
       continue;
@@ -327,5 +349,6 @@ module.exports = {
   getStatus, getStatusZip, getNumberingRange, sendBillSync, sendTestSetAsync,
   sendNominaSync,
   sendEventUpdateStatus, getXmlByDocumentKey,
+  extractZipKey,
   signedCall,
 };
