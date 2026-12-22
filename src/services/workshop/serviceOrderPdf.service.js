@@ -95,11 +95,11 @@ function printableItems(order) {
   for (const entry of groupComboLines(items)) {
     if (entry.type === 'line') {
       const it = entry.item;
-      out.push({ code: it.product?.sku || '', name: it.product_name || it.product?.name || '', qty: it.quantity, unit: Number(it.total || 0) / (Number(it.quantity) || 1), total: it.total, pending: it.approval_status === 'pendiente' });
+      out.push({ code: it.product_sku || it.product?.sku || '', name: it.product_name || it.product?.name || '', qty: it.quantity, unit: Number(it.total || 0) / (Number(it.quantity) || 1), total: it.total, pending: it.approval_status === 'pendiente' });
     } else if (!entry.showBreakdown) {
       out.push({ code: '', name: entry.name, qty: entry.quantity, unit: Number(entry.total || 0) / (Number(entry.quantity) || 1), total: entry.total });
     } else {
-      entry.items.forEach((it) => out.push({ code: it.product?.sku || '', name: `${entry.name} · ${it.product_name || it.product?.name || ''}`, qty: it.quantity, unit: Number(it.total || 0) / (Number(it.quantity) || 1), total: it.total }));
+      entry.items.forEach((it) => out.push({ code: it.product_sku || it.product?.sku || '', name: `${entry.name} · ${it.product_name || it.product?.name || ''}`, qty: it.quantity, unit: Number(it.total || 0) / (Number(it.quantity) || 1), total: it.total }));
     }
   }
   return out;

@@ -125,9 +125,11 @@ async function buildSaleTicket(sale, tenant) {
     const tp = n(item.tax_percentage);
     const taxTag = hideTax ? null : tp ? `IVA ${tp}%` : (item.iva_status === 'excluido' ? 'Excluido' : 'Exento');
     const disc = n(item.discount_percentage);
+    // Código de la referencia antes del nombre.
+    const sku = item.product_sku || item.product?.sku;
     blocks.push({
       t: 'item',
-      name: `${prefix}${item.product?.name || item.product_name || item.description || ''}`,
+      name: `${prefix}${sku ? `${sku} · ` : ''}${item.product?.name || item.product_name || item.description || ''}`,
       detail: [`${qty(q)} x ${COP(unit)}`, disc ? `Desc. ${disc}%` : null, taxTag, n(item.inc_rate) ? `INC ${n(item.inc_rate)}%` : null].filter(Boolean).join('  '),
       total: COP(item.total),
     });

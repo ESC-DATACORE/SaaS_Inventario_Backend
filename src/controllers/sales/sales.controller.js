@@ -2824,6 +2824,7 @@ function publicQuoteItems(items) {
   return presentComboLines(items, i => ({
     id: i.id,
     product_name: i.product?.name || i.product_name || i.description,
+    product_sku: i.product_sku || i.product?.sku || null,
     image_url: i.product?.image_url || null,
     quantity: i.quantity,
     unit_price: i.unit_price,

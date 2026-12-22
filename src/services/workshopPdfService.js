@@ -251,6 +251,9 @@ async function drawHeader(doc, tenant, title, subtitle, docNumber) {
 }
 
 /* ── fila tabla ───────────────────────────────────────────── */
+// Código de la referencia (el guardado en la línea; si no, el del producto).
+const itemSku = (item) => item.product_sku || item.product?.sku || '';
+
 function tableRow(doc, cols, y, rowH = 18, bg = null) {
   if (bg) doc.rect(cols[0].x - 4, y, doc.page.width - 80 - cols[0].x + 4 + 4, rowH).fill(bg);
   cols.forEach(({ x, text, w, bold, align, color, size }) => {
@@ -716,7 +719,8 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
     doc.rect(MARGIN, y, INNER, 20).fill(C.primary);
     const TH = [
       { x: MARGIN + 4,   text: 'CANT.',        w: 40,  bold: true, color: C.white, align: 'right' },
-      { x: MARGIN + 50,  text: 'DESCRIPCIÓN',  w: 290, bold: true, color: C.white },
+      { x: MARGIN + 50,  text: 'CÓDIGO',       w: 66,  bold: true, color: C.white },
+      { x: MARGIN + 120, text: 'DESCRIPCIÓN',  w: 220, bold: true, color: C.white },
       { x: MARGIN + 346, text: 'V. UNITARIO',  w: 78,  bold: true, color: C.white, align: 'right' },
       { x: MARGIN + 430, text: 'V. TOTAL',     w: 68,  bold: true, color: C.white, align: 'right' },
     ];
@@ -728,7 +732,8 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
       const bg = idx % 2 === 0 ? '#f8fafc' : null;
       tableRow(doc, [
         { x: MARGIN + 4,   text: item.quantity,                                       w: 40,  align: 'right' },
-        { x: MARGIN + 50,  text: item.product_name || item.product?.name || '—',      w: 290 },
+        { x: MARGIN + 50,  text: itemSku(item),                                        w: 66,  size: 7.5, color: C.gray },
+        { x: MARGIN + 120, text: item.product_name || item.product?.name || '—',      w: 220 },
         { x: MARGIN + 346, text: COP(item.unit_price),                                w: 78,  align: 'right' },
         { x: MARGIN + 430, text: COP(item.total),                                     w: 68,  align: 'right', bold: true },
       ], y, 20, bg);
@@ -760,7 +765,8 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
         const bg = idx % 2 === 0 ? '#f8fafc' : null;
         tableRow(doc, [
           { x: MARGIN + 4,   text: item.quantity,                                       w: 40,  align: 'right' },
-          { x: MARGIN + 50,  text: item.product_name || item.product?.name || item.description || '—', w: 290 },
+          { x: MARGIN + 50,  text: itemSku(item),                                        w: 66,  size: 7.5, color: C.gray },
+          { x: MARGIN + 120, text: item.product_name || item.product?.name || item.description || '—', w: 220 },
           { x: MARGIN + 346, text: COP(item.unit_price),                                w: 78,  align: 'right' },
           { x: MARGIN + 430, text: COP(item.total),                                     w: 68,  align: 'right', bold: true },
         ], y, 20, bg);
@@ -1118,7 +1124,8 @@ const generateTechSheetPDF = async (res, order, tenant) => {
       tableRow(doc, [
         { x: MARGIN + 6,   text: '✓',            w: 20,  bold: true, color: C.white, align: 'center' },
         { x: MARGIN + 34,  text: 'CANT.',        w: 50,  bold: true, color: C.white, align: 'right' },
-        { x: MARGIN + 92,  text: 'DESCRIPCIÓN',  w: INNER - 92 - 6, bold: true, color: C.white },
+        { x: MARGIN + 92,  text: 'CÓDIGO',       w: 70,  bold: true, color: C.white },
+        { x: MARGIN + 166, text: 'DESCRIPCIÓN',  w: INNER - 166 - 6, bold: true, color: C.white },
       ], y + 1);
       y += 22;
 
@@ -1129,7 +1136,8 @@ const generateTechSheetPDF = async (res, order, tenant) => {
         doc.roundedRect(MARGIN + 6, y + 4, 12, 12, 2).strokeColor(C.border).lineWidth(0.6).stroke();
         doc.font('Helvetica').fontSize(8.5).fillColor(C.dark)
           .text(String(item.quantity), MARGIN + 34, y + 5, { width: 50, align: 'right' });
-        doc.text(item.product_name || item.product?.name || '—', MARGIN + 92, y + 5, { width: INNER - 92 - 6, ellipsis: true });
+        doc.fontSize(7.5).fillColor(C.gray).text(itemSku(item), MARGIN + 92, y + 6, { width: 70, height: 10, ellipsis: true });
+        doc.fontSize(8.5).fillColor(C.dark).text(item.product_name || item.product?.name || '—', MARGIN + 166, y + 5, { width: INNER - 166 - 6, ellipsis: true });
         doc.rect(MARGIN, y, INNER, 20).strokeColor(C.border).lineWidth(0.3).stroke();
         y += 20;
       });

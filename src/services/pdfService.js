@@ -439,8 +439,17 @@ const generateSalePDF = async (res, sale, tenant) => {
       const descW = (cols.qty - 6) - descX;
       const textY = y + (ROW_H - 9) / 2;
 
+      // Código de la referencia antes del nombre (en gris).
+      const sku = item.product_sku || item.product?.sku || item.Product?.sku;
+      const itemName = `${component ? '- ' : ''}${item.Product?.name || item.product_name}`;
+      if (sku) {
+        doc.font('Helvetica-Bold').fontSize(8).fillColor(gray)
+          .text(`${sku}  `, descX, textY + 0.5, { width: descW, continued: true })
+          .font('Helvetica').fontSize(9).fillColor(black).text(itemName);
+      } else {
+        doc.font('Helvetica').fontSize(9).fillColor(black).text(itemName, descX, textY, { width: descW });
+      }
       doc.font('Helvetica').fontSize(9).fillColor(black)
-        .text(`${component ? '- ' : ''}${item.Product?.name || item.product_name}`, descX, textY, { width: descW })
         .text(String(item.quantity),              cols.qty,   textY)
         .text(formatCurrency(unitPriceDisplay),   cols.price, textY)
         .text(formatCurrency(item.total),         cols.total, textY);
