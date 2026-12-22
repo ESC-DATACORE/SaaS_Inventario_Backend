@@ -15,18 +15,21 @@ const OC_APPOINTMENT_VARS = ['nombre del paciente', 'fecha y hora de la cita', '
 const EVENTS = Object.freeze({
   quote_ot: {
     group: 'Taller',
+    module: 'workshop',
     label: 'Cotización de OT y su recordatorio',
     bodyVars: ['nombre del cliente', 'número de la orden', 'vehículo y placa'],
     path: '/ot/',
   },
   work_order_status: {
     group: 'Taller',
+    module: 'workshop',
     label: 'Estado de la orden de trabajo',
     bodyVars: ['nombre del cliente', 'número de la orden'],
     path: '/ot/',
   },
   reception: {
     group: 'Taller',
+    module: 'workshop',
     label: 'Recepción del vehículo',
     bodyVars: ['nombre del cliente', 'número de la orden', 'placa', 'enlace de seguimiento o acta'],
     path: null,
@@ -39,32 +42,36 @@ const EVENTS = Object.freeze({
   },
   vehicle_portal: {
     group: 'Taller',
+    module: 'workshop',
     label: 'Hoja de vida del vehículo',
     bodyVars: ['nombre del cliente', 'placa'],
     path: '/portal/vehiculo/',
   },
   inspection_certificate: {
     group: 'Taller',
+    module: 'workshop',
     label: 'Certificado de peritaje',
     bodyVars: ['nombre del solicitante', 'número del peritaje', 'placa'],
     path: '/peritaje/',
   },
   sale_quote: {
     group: 'Ventas',
+    module: 'sales',
     label: 'Cotización de venta',
     bodyVars: ['nombre del cliente', 'número de la cotización', 'total'],
     path: '/cotizacion/',
   },
   sale_document: {
     group: 'Ventas',
+    module: 'sales',
     label: 'Factura o remisión',
     bodyVars: ['nombre del cliente', 'tipo de documento', 'número del documento', 'total'],
     path: '/documento/',
   },
-  appointment_confirmacion: { group: 'Citas', label: 'Cita confirmada', bodyVars: APPOINTMENT_VARS, path: null },
-  appointment_recordatorio: { group: 'Citas', label: 'Recordatorio de cita', bodyVars: APPOINTMENT_VARS, path: null },
-  appointment_reagendamiento: { group: 'Citas', label: 'Cita reagendada', bodyVars: APPOINTMENT_VARS, path: null },
-  appointment_cancelacion: { group: 'Citas', label: 'Cita cancelada', bodyVars: APPOINTMENT_VARS, path: null },
+  appointment_confirmacion: { group: 'Citas', module: 'workshop', label: 'Cita confirmada', bodyVars: APPOINTMENT_VARS, path: null },
+  appointment_recordatorio: { group: 'Citas', module: 'workshop', label: 'Recordatorio de cita', bodyVars: APPOINTMENT_VARS, path: null },
+  appointment_reagendamiento: { group: 'Citas', module: 'workshop', label: 'Cita reagendada', bodyVars: APPOINTMENT_VARS, path: null },
+  appointment_cancelacion: { group: 'Citas', module: 'workshop', label: 'Cita cancelada', bodyVars: APPOINTMENT_VARS, path: null },
   // Consultorio oftálmico (services/ophthalmic/appointments.service.js).
   // `module`: solo se ofrece a las empresas que tienen ese módulo.
   oc_appointment_confirmacion: { group: 'Consultorio', module: 'ophthalmic_clinic', label: 'Cita confirmada', bodyVars: OC_APPOINTMENT_VARS, path: null },

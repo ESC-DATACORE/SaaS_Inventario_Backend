@@ -61,6 +61,7 @@ async function syncTemplatesForTenant(tenantId) {
 
   const run = async () => {
     let upserted = 0;
+    const seen = [];
     for (const t of remote) {
       const [row] = await WaTemplate.findOrCreate({
         where: {
@@ -86,8 +87,15 @@ async function syncTemplatesForTenant(tenantId) {
         meta_template_id: t.id ? String(t.id) : row.meta_template_id,
         last_synced_at: now,
       });
+      seen.push(row.id);
       upserted += 1;
     }
+    // Las que ya no están en la WABA (se borraron en Meta o la empresa cambió
+    // de cuenta de WhatsApp) quedan DELETED: no se ofrecen ni se envían.
+    await WaTemplate.update(
+      { status: 'DELETED', last_synced_at: now },
+      { where: { tenant_id: tenantId, status: { [Op.ne]: 'DELETED' }, ...(seen.length ? { id: { [Op.notIn]: seen } } : {}) } },
+    );
     return upserted;
   };
 
@@ -95,12 +103,12 @@ async function syncTemplatesForTenant(tenantId) {
     ? await runWithTenantSchema(tenant.schema_name, run)
     : await run();
 
-  return { synced: count, templates: remote.length };
+  return { synced: count, templates: remote.length, remote };
 }
 
 async function listLocalTemplates(tenantId, { status } = {}) {
   const where = { tenant_id: tenantId };
-  if (status) where.status = status;
+  where.status = status || { [Op.ne]: 'DELETED' };
   return WaTemplate.findAll({ where, order: [['name', 'ASC'], ['language', 'ASC']] });
 }
 

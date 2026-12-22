@@ -54,6 +54,8 @@ router.post('/templates/sync', checkRole('admin'), ctrl.syncTemplates);
 router.get('/templates', ctrl.listTemplates);
 router.get('/event-templates', checkRole('admin'), ctrl.listEventTemplates);
 router.put('/event-templates/:event', checkRole('admin'), ctrl.setEventTemplate);
+router.get('/template-pack', checkRole('admin'), ctrl.getTemplatePack);
+router.post('/template-pack', checkRole('admin'), ctrl.createTemplatePack);
 router.get('/reminders', ctrl.listReminders);
 router.post('/reminders', ctrl.createReminder);
 router.get('/campaigns', ctrl.listCampaigns);

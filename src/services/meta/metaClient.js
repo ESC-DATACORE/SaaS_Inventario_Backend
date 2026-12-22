@@ -443,12 +443,33 @@ async function sendWhatsAppMedia({
  * GET /{waba-id}/message_templates
  */
 async function listWabaMessageTemplates(wabaId, accessToken) {
-  const { data } = await axios.get(`${GRAPH_BASE_URL}/${wabaId}/message_templates`, {
-    params: { limit: 100, fields: 'name,language,status,category,components,id' },
-    headers: { Authorization: `Bearer ${accessToken}` },
+  // Paginado: con más de 100 plantillas las siguientes venían en paging.next
+  // y la sincronización las daba por borradas.
+  const all = [];
+  let after = null;
+  for (let page = 0; page < 20; page++) {
+    const { data } = await axios.get(`${GRAPH_BASE_URL}/${wabaId}/message_templates`, {
+      params: { limit: 100, fields: 'name,language,status,category,components,id,rejected_reason', ...(after ? { after } : {}) },
+      headers: { Authorization: `Bearer ${accessToken}` },
+      timeout: 20000,
+    });
+    all.push(...(data?.data || []));
+    after = data?.paging?.next ? data?.paging?.cursors?.after : null;
+    if (!after) break;
+  }
+  return all;
+}
+
+/**
+ * Crea una plantilla en la WABA. POST /{waba-id}/message_templates
+ * Devuelve { id, status, category }.
+ */
+async function createMessageTemplate({ wabaId, accessToken, template }) {
+  const { data } = await axios.post(`${GRAPH_BASE_URL}/${wabaId}/message_templates`, template, {
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
     timeout: 20000,
   });
-  return data?.data || [];
+  return data;
 }
 
 /**
@@ -587,6 +608,7 @@ module.exports = {
   sendWhatsAppMedia,
   getWabaOwnerBusiness,
   listWabaMessageTemplates,
+  createMessageTemplate,
   requestCoexistenceSync,
   subscribeAppToWaba,
   debugToken,

@@ -138,6 +138,18 @@ async function procesarWhatsAppEntry(entry) {
     const metadata = value.metadata || {};
     const phoneNumberId = metadata.phone_number_id;
 
+    // Meta aprobó, rechazó o pausó una plantilla: entry.id es la WABA. Se
+    // resincroniza esa empresa y las plantillas de Pitbox aprobadas quedan
+    // asignadas a su envío sin que nadie entre a configurarlas.
+    if (field === 'message_template_status_update' || field === 'template_category_update') {
+      // Sin await: llama a Meta y no debe demorar el 200 del webhook.
+      const { onTemplateStatusUpdate } = require('../services/waTemplatePack');
+      onTemplateStatusUpdate(entry.id).catch((err) => {
+        logger.error(`[Meta WA] Error al actualizar plantillas de la WABA ${entry.id}: ${err.message}`);
+      });
+      continue;
+    }
+
     if (field === 'messages' || !field) {
       const contacts = value.contacts || [];
       const contactName = contacts[0]?.profile?.name || null;

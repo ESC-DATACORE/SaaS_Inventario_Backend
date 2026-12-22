@@ -429,11 +429,14 @@ const assignConversation = async (req, res) => {
 };
 
 const waOps = require('../../services/waCampaigns.service');
+const templatePack = require('../../services/waTemplatePack');
 
 const syncTemplates = async (req, res) => {
   try {
-    const data = await waOps.syncTemplatesForTenant(req.tenant_id);
-    res.json({ success: true, data });
+    // Sincroniza y además asigna las plantillas de Pitbox que Meta ya aprobó.
+    const tenant = await Tenant.findByPk(req.tenant_id);
+    const { assigned, items } = await templatePack.refreshPack(tenant);
+    res.json({ success: true, data: { synced: items.length, assigned } });
   } catch (error) {
     const meta = error.response?.data?.error;
     logger.warn(`[WA Cloud] Sync plantillas tenant=${req.tenant_id}: ${meta?.message || error.message}`);
@@ -479,6 +482,35 @@ const setEventTemplate = async (req, res) => {
   } catch (error) {
     if (!error.status) logger.error('[WA Cloud] set event-template:', error);
     res.status(error.status || 500).json({ success: false, message: error.status ? error.message : 'Error al guardar la plantilla' });
+  }
+};
+
+const packError = (res, error, fallback) => {
+  const meta = error.response?.data?.error;
+  if (!error.status) logger.error(`[WA Cloud] ${fallback}:`, meta || error.message);
+  if (error.response?.status === 401 || meta?.code === 190) {
+    return res.status(400).json({ success: false, message: 'Meta rechazó el token de WhatsApp (venció o no es válido). Reconecta WhatsApp.' });
+  }
+  res.status(error.status || 500).json({ success: false, message: meta?.error_user_msg || meta?.message || error.message || fallback });
+};
+
+/** Plantillas de Pitbox: estado (sincroniza con Meta y asigna las aprobadas). */
+const getTemplatePack = async (req, res) => {
+  try {
+    const tenant = await Tenant.findByPk(req.tenant_id);
+    res.json({ success: true, data: await templatePack.refreshPack(tenant) });
+  } catch (error) {
+    packError(res, error, 'Error al consultar las plantillas de Pitbox');
+  }
+};
+
+/** Crea en Meta las plantillas de Pitbox que le faltan a la empresa. */
+const createTemplatePack = async (req, res) => {
+  try {
+    const tenant = await Tenant.findByPk(req.tenant_id);
+    res.json({ success: true, data: await templatePack.createPack(tenant) });
+  } catch (error) {
+    packError(res, error, 'Error al crear las plantillas de Pitbox');
   }
 };
 
@@ -826,6 +858,8 @@ module.exports = {
   listTemplates,
   listEventTemplates,
   setEventTemplate,
+  getTemplatePack,
+  createTemplatePack,
   createReminder,
   listReminders,
   createCampaign,
