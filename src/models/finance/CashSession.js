@@ -90,6 +90,9 @@ const CashSession = sequelize.define('CashSession', {
   expected_by_box: { type: DataTypes.JSONB, allowNull: true },
   counted_by_box: { type: DataTypes.JSONB, allowNull: true },
   differences_by_box: { type: DataTypes.JSONB, allowNull: true },
+  // TRUE = la base suma al esperado (cajas cerradas antes del 23/12/2026).
+  // Desde entonces la base es informativa y no entra al cuadre.
+  opening_in_count: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
 }, {
   tableName: 'cash_sessions',
   underscored: true,

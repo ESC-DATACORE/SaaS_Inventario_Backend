@@ -109,7 +109,9 @@ async function expectedByBox(session, transactions, normalizeMethod) {
   const out = {};
   boxes.forEach((b) => { out[b.id] = 0; });
   const opening = session.opening_by_box && typeof session.opening_by_box === 'object' ? session.opening_by_box : null;
-  if (opening) {
+  if (!session.opening_in_count) {
+    // La base es informativa: no entra al esperado de ninguna caja.
+  } else if (opening) {
     Object.entries(opening).forEach(([id, v]) => { if (id in out) out[id] += Number(v) || 0; else out[def.id] += Number(v) || 0; });
   } else {
     out[def.id] += Number(session.opening_amount) || 0;
@@ -123,6 +125,15 @@ async function expectedByBox(session, transactions, normalizeMethod) {
   return { amounts: out, boxes: boxes.map((b) => ({ id: b.id, name: b.name, box_type: b.box_type, is_default: b.id === def.id })) };
 }
 
+/**
+ * Parte de la base de apertura que suma al esperado de efectivo: toda, en las
+ * cajas de antes del cambio (opening_in_count); nada, desde entonces.
+ */
+function countedOpening(session) {
+  return session && session.opening_in_count ? Number(session.opening_amount) || 0 : 0;
+}
+
 module.exports = {
+  countedOpening,
   CONCEPTS, isCashMethod, boxesForBranch, defaultBox, pickBox, resolveCashBoxId, saleConcept, expectedByBox,
 };

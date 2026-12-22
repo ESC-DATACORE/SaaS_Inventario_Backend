@@ -144,7 +144,7 @@ const buildCashFlow = async (tenant_id, { from_date, to_date, branch_id, cash_se
         ...(filtered && { [Op.and]: [sequelize.literal(`((${columnInRangeSql('CustomerAdvance', 'received_date', range)}) OR ${historyInRangeSql('CustomerAdvance', 'refund_history', range)})`)] }),
       },
       include: [{ model: Customer, as: 'customer', attributes: ['id', 'first_name', 'last_name', 'business_name'] }],
-      attributes: ['id', 'advance_number', 'amount', 'received_date', 'method', 'branch_id', 'cash_session_id', 'cash_box_id', 'refund_history', 'reassigned_from_id', 'customer_return_id'],
+      attributes: ['id', 'advance_number', 'amount', 'received_date', 'method', 'branch_id', 'cash_session_id', 'cash_box_id', 'bank_account_id', 'refund_history', 'reassigned_from_id', 'customer_return_id'],
     }),
     // Abonos a saldos iniciales (Contabilidad → Saldos Iniciales): cobros de
     // cartera vieja (entrada) o pagos a proveedores (salida).

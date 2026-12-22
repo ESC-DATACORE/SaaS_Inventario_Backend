@@ -46,13 +46,29 @@ describe('cajas: control por fecha', () => {
 });
 
 describe('cajas: esperado por caja', () => {
-  test('base a la caja por defecto, movimientos en efectivo a su caja, sin caja a la por defecto', async () => {
+  test('la base no entra al esperado de ninguna caja (regla nueva)', async () => {
     jest.resetModules();
     jest.doMock('../models', () => ({ CashBox: { findAll: async () => boxes } }));
     const svc = require('../services/finance/cashBox.service');
     const norm = (m) => (['cash', 'efectivo'].includes(String(m).toLowerCase()) ? 'efectivo' : 'otro');
     const r = await svc.expectedByBox(
-      { tenant_id: 't', branch_id: SUR, opening_amount: 100000 },
+      { tenant_id: 't', branch_id: SUR, opening_amount: 100000, opening_by_box: { general: 100000 } },
+      [{ method: 'cash', direction: 'in', amount: 50000 }],
+      norm,
+    );
+    expect(r.amounts).toEqual({ general: 50000, motos: 0, menor: 0 });
+    expect(svc.countedOpening({ opening_amount: 100000 })).toBe(0);
+    expect(svc.countedOpening({ opening_amount: 100000, opening_in_count: true })).toBe(100000);
+    jest.dontMock('../models');
+  });
+
+  test('cajas antiguas: base a la caja por defecto, movimientos en efectivo a su caja, sin caja a la por defecto', async () => {
+    jest.resetModules();
+    jest.doMock('../models', () => ({ CashBox: { findAll: async () => boxes } }));
+    const svc = require('../services/finance/cashBox.service');
+    const norm = (m) => (['cash', 'efectivo'].includes(String(m).toLowerCase()) ? 'efectivo' : 'otro');
+    const r = await svc.expectedByBox(
+      { tenant_id: 't', branch_id: SUR, opening_amount: 100000, opening_in_count: true },
       [
         { method: 'cash', direction: 'in', amount: 9000000, cash_box_id: 'motos' },
         { method: 'cash', direction: 'in', amount: 50000 },

@@ -58,7 +58,9 @@ const calculateExpected = async (session) => {
 
   const relevant = filterBySession(cashFlow.allTransactions, session);
 
-  const expected = { ...ZERO_BUCKET, efectivo: parseFloat(session.opening_amount) || 0 };
+  // La base de apertura es informativa y no entra al cuadre (salvo cajas
+  // cerradas antes del cambio: opening_in_count).
+  const expected = { ...ZERO_BUCKET, efectivo: require('../../services/finance/cashBox.service').countedOpening(session) };
   relevant.forEach(t => {
     const bucket = normalizeMethod(t.method);
     if (t.direction === 'in') {
@@ -371,7 +373,7 @@ const getSessionPayments = async (req, res) => {
 
     res.json({
       success: true,
-      data: { session_id: session.id, transactions, by_method: methodMatrix(transactions, session.opening_amount), report },
+      data: { session_id: session.id, transactions, by_method: methodMatrix(transactions, require('../../services/finance/cashBox.service').countedOpening(session)), report },
     });
   } catch (error) {
     console.error('Error obteniendo pagos de la caja:', error);
@@ -410,8 +412,13 @@ const getMethodReport = async (req, res) => {
 
     const timeZone = req.tenant?.business_config?.timezone || 'America/Bogota';
     const svc = require('../../services/finance/cashMethodReport.service');
+    const { boxesForBranch, defaultBox } = require('../../services/finance/cashBox.service');
+    const branchBoxes = await boxesForBranch(tenant_id, session.branch_id);
+    const def = branchBoxes.length ? defaultBox(branchBoxes, session.branch_id) : null;
     const report = svc.groupTransactionsByMethod({
       transactions, openingAmount: session.opening_amount, bankNames, timeZone, openedAt: session.opened_at,
+      boxes: branchBoxes.map((b) => ({ id: b.id, name: b.name, is_default: def && b.id === def.id })),
+      openingInCount: !!session.opening_in_count, openingByBox: session.opening_by_box,
     });
 
     const format = String(req.query.format || 'json').toLowerCase();

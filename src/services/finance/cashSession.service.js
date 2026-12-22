@@ -63,7 +63,11 @@ async function assertCashAvailable(session, amount, method) {
   const { calculateExpected, normalizeMethod } = require('../../controllers/finance/cashSessions.controller');
   if (normalizeMethod(method || 'Efectivo') !== 'efectivo') return;
   const { expected } = await calculateExpected(session);
-  const available = Math.round(Number(expected.efectivo || 0) * 100) / 100;
+  // La base no entra al cuadre, pero el billete está en el cajón: cuenta para
+  // saber si alcanza.
+  const { countedOpening } = require('./cashBox.service');
+  const base = (Number(session.opening_amount) || 0) - countedOpening(session);
+  const available = Math.round((Number(expected.efectivo || 0) + base) * 100) / 100;
   if (Number(amount) > available + 0.009) {
     const fmt = (n) => new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(n);
     const err = new Error(`En la caja hay ${fmt(Math.max(available, 0))} en efectivo y no alcanza para entregar ${fmt(Number(amount))}. Devuelve por transferencia u otro medio, o registra primero el ingreso de efectivo a la caja.`);

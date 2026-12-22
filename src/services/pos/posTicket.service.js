@@ -331,7 +331,9 @@ async function buildCashSessionTicket(session, tenant) {
   blocks.push(kv('Abrió', `${userName(session.opener)} ${time(session.opened_at)}`.trim(), { size: 'sm' }));
   if (isClosed) blocks.push(kv('Cerró', `${userName(session.closer)} ${dateTime(session.closed_at)}`.trim(), { size: 'sm' }));
   else blocks.push(kv('Impreso', dateTime(new Date()), { size: 'sm' }));
-  blocks.push(kv('Base de apertura', COP(session.opening_amount)));
+  const { countedOpening } = require('../finance/cashBox.service');
+  const openingCounted = countedOpening(session);
+  blocks.push(kv(openingCounted ? 'Base de apertura' : 'Base (no entra al cuadre)', COP(session.opening_amount)));
 
   // Movimientos: entradas y salidas por separado, agrupadas por origen.
   const list = transactions || [];
@@ -400,7 +402,7 @@ async function buildCashSessionTicket(session, tenant) {
 
   // Cuadre por medio: base + entradas − salidas = esperado, contra lo contado.
   const { methodMatrix } = require('../finance/cashSessionReport.service');
-  const matrix = methodMatrix(list, session.opening_amount);
+  const matrix = methodMatrix(list, openingCounted);
   blocks.push(SEP);
   blocks.push(text(isClosed ? 'CUADRE POR MEDIO DE PAGO' : 'ESPERADO POR MEDIO DE PAGO', { bold: true }));
   let totalExpected = 0;
@@ -409,7 +411,7 @@ async function buildCashSessionTicket(session, tenant) {
     const m = matrix[key];
     const exp = isClosed ? n(expected[key]) : m.expected;
     const counted = n(session.counted_amounts?.[key]);
-    const opening = key === 'efectivo' ? n(session.opening_amount) : 0;
+    const opening = key === 'efectivo' ? openingCounted : 0;
     if (!opening && !m.in && !m.out && !exp && !(isClosed && counted)) return;
     totalExpected += exp;
     totalCounted += counted;
