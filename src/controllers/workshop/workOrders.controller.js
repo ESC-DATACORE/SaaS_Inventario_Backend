@@ -17,6 +17,7 @@ const { nextMovementNumber } = require('../../services/inventory/movementNumber.
 const Tenant = require('../../models/auth/Tenant');
 const { getCurrentSchema, runWithTenantSchema } = require('../../config/tenantContext');
 const { resolveBranchFilter, getBranchWarehouseIds } = require('../../utils/branchFilter');
+const { tenantForBranch } = require('../../utils/branchContact');
 const { applyWorkOrderRemisionFilter } = require('../../utils/remisionVisibility');
 const { buildStockWarnings } = require('../../services/inventory/stockInProcess.service');
 const { resolveCategoryForProduct, resolveCategoryForDiagramSystem } = require('../../services/workshop/commissionCategory.service');
@@ -681,6 +682,11 @@ const quickCreate = async (req, res) => {
       // Correo opcional (facturas, recordatorios).
       email: String(new_customer.email || '').trim().toLowerCase() || null,
     };
+    // Empresa (p. ej. consultada en la DIAN por NIT): razón social y tipo.
+    if (new_customer.customer_type === 'company' || newCustomerData.document_type === '31') {
+      newCustomerData.customer_type = 'company';
+      newCustomerData.business_name = String(new_customer.business_name || '').trim() || first_name;
+    }
     if (newCustomerData.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newCustomerData.email)) {
       return res.status(400).json({ success: false, message: 'El correo del cliente no es válido' });
     }
@@ -4446,6 +4452,9 @@ async function getOrderWithTenant(id, tenant_id) {
       { model: Customer,      as: 'customer' },
       { model: Customer,      as: 'driver', required: false },
       { model: Customer, as: 'bill_to', required: false },
+      // Sede de la orden: dirección y teléfono en el desprendible de la orden de servicio.
+      { model: Warehouse, as: 'warehouse', attributes: ['id', 'name', 'branch_id'], required: false,
+        include: [{ model: Branch, as: 'branch', attributes: ['id', 'name', 'address', 'city', 'phone'], required: false }] },
       { model: User,          as: 'technician', attributes: ['id', 'first_name', 'last_name', 'phone'] },
       { model: WorkOrderType, as: 'order_type', required: false },
       { model: WorkOrderItem, as: 'items',
@@ -4468,9 +4477,11 @@ async function getOrderWithTenant(id, tenant_id) {
     );
     const data = order.toJSON();
     data.checklist_in = rows[0]?.checklist_in || {};
-    const tenant = await Tenant.findByPk(tenant_id, {
+    const companyTenant = await Tenant.findByPk(tenant_id, {
       attributes: ['id', 'company_name', 'business_name', 'tax_id', 'phone', 'address', 'email', 'logo_url', 'pdf_config', 'features', 'business_config', 'dian_config'],
     });
+    // Empresa con varias sedes: los formatos llevan dirección y teléfono de la sede de la OT.
+    const tenant = await tenantForBranch(companyTenant, data.warehouse?.branch);
     return { order: data, tenant };
   }
 
@@ -4935,8 +4946,14 @@ async function getPublicOrderBody(orderId, res) {
 
     // Buscar datos del taller (tenant) para mostrar nombre y contacto
     const tenant = await Tenant.findByPk(order.tenant_id, {
-      attributes: ['company_name', 'phone', 'email', 'address', 'logo_url', 'primary_color', 'features', 'business_config'],
+      attributes: ['id', 'company_name', 'phone', 'email', 'address', 'logo_url', 'primary_color', 'features', 'business_config'],
     });
+    // Contacto que ve el cliente: el de la sede de la OT si la empresa tiene varias.
+    let contact = tenant;
+    if (tenant && order.warehouse_id) {
+      const wh = await Warehouse.findByPk(order.warehouse_id, { attributes: ['branch_id'] });
+      contact = await tenantForBranch(tenant, wh?.branch_id);
+    }
     // Ítems del inventario de ingreso configurados por el taller (ver
     // consent.service.js#getConsentSettings) -- la vista pública los muestra
     // con las mismas etiquetas que el asesor usó al recibir el vehículo.
@@ -5050,9 +5067,9 @@ async function getPublicOrderBody(orderId, res) {
       })),
       workshop: tenant ? {
         name: tenant.company_name,
-        phone: tenant.phone,
-        email: tenant.email,
-        address: tenant.address,
+        phone: contact.phone,
+        email: contact.email,
+        address: contact.address,
         logo_url: tenant.logo_url,
         primary_color: tenant.primary_color || '#2563eb',
       } : null,

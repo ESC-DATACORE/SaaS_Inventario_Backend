@@ -1485,7 +1485,8 @@ async function loadPurchaseOrderData(req) {
     deliveryPlace = br ? [br.name, br.address].filter(Boolean).join(' — ') : null;
   }
 
-  const tenant = await Tenant.findByPk(tenant_id);
+  // Empresa con varias sedes: dirección y teléfono de la sede de la compra.
+  const tenant = await require('../../utils/branchContact').tenantForBranch(await Tenant.findByPk(tenant_id), purchase.branch_id);
   const authorizedBy = [req.user.first_name, req.user.last_name].filter(Boolean).join(' ') || req.user.email || null;
   return { purchase, tenant, opts: { supplierCodes, deliveryPlace, authorizedBy } };
 }

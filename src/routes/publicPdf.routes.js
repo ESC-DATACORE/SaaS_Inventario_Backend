@@ -56,8 +56,10 @@ async function servePdfBody(saleId, res) {
 
   if (!sale) return res.status(404).json({ success: false, message: 'Documento no encontrado.' });
 
-  const tenant = await Tenant.findByPk(sale.tenant_id);
-  if (!tenant) return res.status(404).json({ success: false, message: 'Tenant no encontrado.' });
+  const companyTenant = await Tenant.findByPk(sale.tenant_id);
+  if (!companyTenant) return res.status(404).json({ success: false, message: 'Tenant no encontrado.' });
+  // Empresa con varias sedes: dirección y teléfono de la sede de la venta.
+  const tenant = await require('../utils/branchContact').tenantForBranch(companyTenant, sale.branch_id);
 
   const TYPES = { factura: 'Factura', remision: 'Remision', cotizacion: 'Cotizacion' };
   const docLabel = TYPES[sale.document_type] || 'Documento';

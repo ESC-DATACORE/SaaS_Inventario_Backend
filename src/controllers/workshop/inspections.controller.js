@@ -6,6 +6,7 @@
 // al final y no usa req.user.
 
 const logger = require('../../config/logger');
+const { tenantForBranch } = require('../../utils/branchContact');
 const { frontendBaseUrl } = require('../../utils/publicBaseUrl');
 const audit = require('../../utils/audit');
 const { Tenant, VehicleInspection, Vehicle, User, VehicleRuntSnapshot, VehicleInspectionItem } = require('../../models');
@@ -104,8 +105,8 @@ const uploadPhotos = handler('uploadPhotos', 'Error subiendo fotos', async (req,
 
 const pdf = handler('pdf', 'Error generando el PDF', async (req, res) => {
   const inspection = await svc.getInspection(req.user.tenant_id, req.params.id);
-  const tenant = await Tenant.findByPk(req.user.tenant_id);
-  const buffer = await generateInspectionPdfBuffer({ inspection: inspection.toJSON(), tenant: tenant?.toJSON() || {}, verifyUrl: verifyUrlFor(inspection.verify_token) });
+  const tenant = await inspectionTenant(await Tenant.findByPk(req.user.tenant_id), inspection);
+  const buffer = await generateInspectionPdfBuffer({ inspection: inspection.toJSON(), tenant: tenantJson(tenant), verifyUrl: verifyUrlFor(inspection.verify_token) });
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `inline; filename="${inspection.number}.pdf"`);
   res.send(buffer);
@@ -156,6 +157,23 @@ const sendWhatsApp = handler('sendWhatsApp', 'Error enviando el certificado por 
 // Cualquiera con el QR del certificado puede verlo. Muestra el resultado
 // técnico completo (es lo que certifica) pero NO los datos del solicitante
 // ni del propietario, ni el precio.
+// Empresa con varias sedes: el peritaje lleva dirección y teléfono de la sede
+// de su OT (si la tiene). Debe correr con el schema de la empresa activo.
+async function inspectionTenant(tenant, insp) {
+  if (!tenant || !insp?.work_order_id) return tenant;
+  try {
+    const { WorkOrder, Warehouse } = require('../../models');
+    const wo = await WorkOrder.findByPk(insp.work_order_id, { attributes: ['warehouse_id'] });
+    const wh = wo?.warehouse_id ? await Warehouse.findByPk(wo.warehouse_id, { attributes: ['branch_id'] }) : null;
+    return await tenantForBranch(tenant, wh?.branch_id);
+  } catch {
+    return tenant;
+  }
+}
+
+// tenantForBranch puede devolver el modelo o un objeto plano.
+const tenantJson = (t) => (t ? (typeof t.toJSON === 'function' ? t.toJSON() : t) : {});
+
 async function loadPublicInspection(token) {
   const resolved = await resolveRecordSchemaByToken({ table: 'vehicle_inspections', column: 'verify_token', token });
   if (!resolved) return null;
@@ -170,7 +188,8 @@ async function loadPublicInspection(token) {
       order: [[{ model: VehicleInspectionItem, as: 'items' }, 'sort_order', 'ASC']],
     });
     if (!insp || insp.status === 'draft') return null;
-    const tenant = await Tenant.findByPk(insp.tenant_id, { attributes: ['company_name', 'tax_id', 'phone', 'email', 'address', 'logo_url', 'primary_color'] });
+    const company = await Tenant.findByPk(insp.tenant_id, { attributes: ['id', 'company_name', 'tax_id', 'phone', 'email', 'address', 'logo_url', 'primary_color'] });
+    const tenant = await inspectionTenant(company, insp);
     return { insp, tenant };
   });
 }
@@ -212,7 +231,7 @@ const publicPdf = async (req, res) => {
     // Mismo PDF, sin datos del solicitante.
     json.requester_name = null;
     json.requester_document = null;
-    const buffer = await generateInspectionPdfBuffer({ inspection: json, tenant: tenant?.toJSON() || {}, verifyUrl: verifyUrlFor(req.params.token) });
+    const buffer = await generateInspectionPdfBuffer({ inspection: json, tenant: tenantJson(tenant), verifyUrl: verifyUrlFor(req.params.token) });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="${insp.number}.pdf"`);
     res.send(buffer);

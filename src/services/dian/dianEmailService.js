@@ -77,7 +77,9 @@ async function sendElectronicInvoiceEmail(sale, tenant, signedXml) {
     return { sent: false, reason: 'no_customer_email', recipients: [] };
   }
 
-  const pdfBuffer = await generateSalePDFBuffer(sale, tenant);
+  // Empresa con varias sedes: el PDF lleva dirección y teléfono de la sede de la venta.
+  const pdfTenant = await require('../../utils/branchContact').tenantForBranch(tenant, sale.branch_id);
+  const pdfBuffer = await generateSalePDFBuffer(sale, pdfTenant);
   const baseName = sale.dian_invoice_number || sale.sale_number;
   const zipBuffer = buildZip({ pdfBuffer, signedXml, baseName });
 

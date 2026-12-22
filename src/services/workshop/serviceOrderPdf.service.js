@@ -162,8 +162,26 @@ async function qrBuffer(url) {
   try { return await QRCode.toBuffer(url, { margin: 1, width: 240 }); } catch { return null; }
 }
 
-const STUB_BASE_H = 118;
+const STUB_BASE_H = 142;
 const STUB_COND_SIZE = 6.5;
+
+// Logo de la empresa para el desprendible (mismo origen que el encabezado).
+async function stubLogo(tenant) {
+  if (!tenant?.logo_url || !tenant.logo_url.startsWith('http')) return null;
+  try { return await pdfDeps().downloadImage(tenant.logo_url); } catch { return null; }
+}
+
+// Nombre, NIT/teléfono y dirección para el desprendible. En empresas con
+// varias sedes el tenant ya llega con los datos de la sede de la orden
+// (utils/branchContact.js, en getOrderWithTenant).
+function companyLines(tenant) {
+  const phone = tenant?.phone || '';
+  return {
+    name: (tenant?.company_name || tenant?.business_name || '').toUpperCase(),
+    line1: [tenant?.tax_id ? `NIT: ${tenant.tax_id}` : '', phone ? `Tel: ${phone}` : ''].filter(Boolean).join('  ·  '),
+    line2: tenant?.address || '', // con varias sedes ya trae "Sede X · dirección"
+  };
+}
 
 // Condiciones del desprendible ya con las variables llenas ('' si no hay).
 function stubConditionsText(settings, vars) {
@@ -198,9 +216,25 @@ async function drawClaimStub(doc, C, order, tenant, settings, shareUrl, width, c
   const QR = 86;
   const textW = width - (qr ? QR + 14 : 0);
   doc.roundedRect(MARGIN, y, width, STUB_H - 16, 4).strokeColor(C.dark).lineWidth(0.6).stroke();
-  const tx = MARGIN + 10;
-  doc.font('Helvetica-Bold').fontSize(8).fillColor(C.gray).text((tenant.company_name || '').toUpperCase(), tx, y + 8, { width: textW - 20 });
-  doc.font('Helvetica-Bold').fontSize(11).fillColor(C.dark).text('COMPROBANTE PARA RECLAMAR EL VEHÍCULO', tx, y + 20, { width: textW - 20 });
+  let tx = MARGIN + 10;
+  // Datos de la empresa: el cliente se lleva solo esta parte, así que debe
+  // decir quién es el taller y dónde reclamar (dirección/teléfono de la sede
+  // de la orden si la tiene, si no los de la empresa).
+  const logo = await stubLogo(tenant);
+  if (logo) {
+    try {
+      doc.image(logo, tx, y + 8, { fit: [54, 34], align: 'left', valign: 'center' });
+      tx += 62;
+    } catch { /* logo ilegible: solo texto */ }
+  }
+  const infoW = MARGIN + textW - 10 - tx;
+  const company = companyLines(tenant);
+  doc.font('Helvetica-Bold').fontSize(9).fillColor(C.dark).text(company.name, tx, y + 8, { width: infoW, lineBreak: false, ellipsis: true });
+  doc.font('Helvetica').fontSize(7).fillColor(C.gray);
+  if (company.line1) doc.text(company.line1, tx, y + 19, { width: infoW, lineBreak: false, ellipsis: true });
+  if (company.line2) doc.text(company.line2, tx, y + 28, { width: infoW, lineBreak: false, ellipsis: true });
+  tx = MARGIN + 10;
+  doc.font('Helvetica-Bold').fontSize(11).fillColor(C.dark).text('COMPROBANTE PARA RECLAMAR EL VEHÍCULO', tx, y + 44, { width: textW - 20 });
   const v = order.vehicle || {};
   const lines = [
     ['Orden No.', order.order_number],
@@ -208,7 +242,7 @@ async function drawClaimStub(doc, C, order, tenant, settings, shareUrl, width, c
     ['Cliente', personName(order.customer)],
     ['Ingreso', order.received_at ? fmtCoDateTime(order.received_at, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''],
   ];
-  let ly = y + 36;
+  let ly = y + 60;
   lines.forEach(([l, val]) => {
     doc.font('Helvetica-Bold').fontSize(8).fillColor(C.dark).text(`${l}: `, tx, ly, { continued: true }).font('Helvetica').text(String(val || '—'));
     ly += 11;

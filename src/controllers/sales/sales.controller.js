@@ -1,5 +1,6 @@
 const logger = require('../../config/logger');
 const { backendBaseUrl, frontendBaseUrl } = require('../../utils/publicBaseUrl');
+const { tenantForBranch } = require('../../utils/branchContact');
 // backend/src/controllers/sales/sales.controller.js
 const { Sale, SaleItem, Customer, Product, Vehicle, Tenant, InventoryMovement, DianResolution, CustomerReturn, User, Branch, Warehouse, SaleDiagnosisMark, DiagramTemplate, CustomerInteraction, Project } = require('../../models');
 const { resolveDocumentProject } = require('../../services/projects/projectRef.service');
@@ -2451,7 +2452,9 @@ function publicDocumentUrl(frontendUrl, isQuote, token) {
 
 // PDF de una venta: la cotización tiene su propio formato
 // (services/sales/quotePdfService.js), el resto usa el de venta.
-function buildSalePdfBuffer(sale, tenant) {
+// Empresa con varias sedes: dirección y teléfono de la sede de la venta.
+async function buildSalePdfBuffer(sale, companyTenant) {
+  const tenant = await tenantForBranch(companyTenant, sale.branch_id);
   if (sale.document_type === 'cotizacion') {
     const { generateQuotePDFBuffer } = require('../../services/sales/quotePdfService');
     return generateQuotePDFBuffer(sale, tenant);
@@ -2525,7 +2528,7 @@ const generatePaymentReceipt = async (req, res) => {
     if (!payment.receipt_number) {
       payment.receipt_number = `REC-${sale.sale_number}-${String(idx + 1).padStart(2, '0')}`;
     }
-    const tenant = await Tenant.findByPk(tenantId);
+    const tenant = await tenantForBranch(await Tenant.findByPk(tenantId), sale.branch_id);
 
     // Buffer mode: necesario para Vercel serverless (no soporta streaming)
     const recNum = payment.receipt_number;
@@ -2846,6 +2849,8 @@ async function getPublicSaleBody(saleId, req, res) {
 
   const tenant = await Tenant.findByPk(sale.tenant_id);
   if (!tenant) return res.status(404).json({ success: false, message: 'Tenant no encontrado' });
+  // Contacto que ve el cliente: el de la sede de la venta si la empresa tiene varias.
+  const contact = await tenantForBranch(tenant, sale.branch_id);
 
   const backendUrl = backendBaseUrl(req);
 
@@ -2890,9 +2895,9 @@ async function getPublicSaleBody(saleId, req, res) {
         tax_id: tenant.tax_id,
         logo_url: tenant.logo_url,
         primary_color: tenant.primary_color,
-        phone: tenant.phone,
-        email: tenant.email,
-        address: tenant.address,
+        phone: contact.phone,
+        email: contact.email,
+        address: contact.address,
         quote_terms: tenant.pdf_config?.quote_terms || null,
       },
     },

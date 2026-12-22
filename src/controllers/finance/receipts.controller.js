@@ -3,6 +3,7 @@
 // respalda cada pago/abono de Ventas y Taller (ver services/finance/receiptNumber.service
 // y los hooks en sales.controller.js / workOrders.controller.js#registerPayment).
 const { Op } = require('sequelize');
+const { tenantForBranch } = require('../../utils/branchContact');
 const { Receipt, Sale, Customer, SaleItem, WorkOrder, Tenant, JournalEntry, CashSession } = require('../../models');
 
 // GET /api/receipts?from_date=&to_date=&branch_id=&source_type=&cash_session_id=&search=
@@ -100,13 +101,19 @@ const getReceiptPdf = async (req, res) => {
         include: [{ model: Customer, as: 'customer' }, { model: SaleItem, as: 'items' }],
       });
       if (!sale) return res.status(404).json({ success: false, message: 'Venta asociada no encontrada' });
-      const tenant = await Tenant.findByPk(tenant_id);
+      // Empresa con varias sedes: dirección y teléfono de la sede del recibo.
+      const tenant = await tenantForBranch(await Tenant.findByPk(tenant_id), receipt.branch_id || sale.branch_id);
       pdfBuffer = await generatePaymentReceiptPDFBuffer(sale, tenant, payment);
     } else {
       const { generatePaymentReceiptBuffer } = require('../../services/workshopPdfService');
       const order = await WorkOrder.findOne({ where: { id: receipt.source_id, tenant_id } });
       if (!order) return res.status(404).json({ success: false, message: 'Orden asociada no encontrada' });
-      const tenant = await Tenant.findByPk(tenant_id);
+      let branchId = receipt.branch_id;
+      if (!branchId && order.warehouse_id) {
+        const { Warehouse } = require('../../models');
+        branchId = (await Warehouse.findByPk(order.warehouse_id, { attributes: ['branch_id'] }))?.branch_id || null;
+      }
+      const tenant = await tenantForBranch(await Tenant.findByPk(tenant_id), branchId);
       pdfBuffer = await generatePaymentReceiptBuffer(order, tenant, payment);
     }
 

@@ -57,10 +57,13 @@ function headerBlocks(tenant, { branch } = {}) {
   // "Responsable de IVA · Régimen Simple de Tributación · ..." (configuración DIAN)
   const ivaRegime = require('../../utils/fiscalResponsibilities').regimeLabel(tenant.dian_config);
   const nit = tenant.tax_id ? `NIT ${tenant.tax_id}${tenant.dian_config?.dv && !String(tenant.tax_id).includes('-') ? `-${tenant.dian_config.dv}` : ''}` : null;
-  [nit, ivaRegime, branch?.address || tenant.address, tenant.phone ? `Tel. ${tenant.phone}` : null]
+  const phone = branch?.phone || tenant.phone; // la sede manda en dirección y teléfono
+  [nit, ivaRegime, branch?.address || tenant.address, phone ? `Tel. ${phone}` : null]
     .filter(Boolean)
     .forEach((line) => blocks.push(center(line, { size: 'sm' })));
-  if (branch?.name) blocks.push(center(`Sede ${branch.name}`, { size: 'sm' }));
+  // tenant.branch_name: la dirección ya dice la sede (utils/branchContact.js).
+  const sedeName = branch?.name;
+  if (sedeName) blocks.push(center(`Sede ${String(sedeName).replace(/^sede\s+/i, '')}`, { size: 'sm' }));
   return blocks;
 }
 
@@ -81,7 +84,8 @@ async function buildSaleTicket(sale, tenant) {
   const isInvoice = sale.document_type === 'factura';
   const hideTax = isInvoice ? !!features.hide_invoice_tax : features.hide_remision_tax !== false;
   const number = sale.dian_invoice_number || sale.sale_number || '';
-  const blocks = headerBlocks(tenant);
+  // Empresa con varias sedes: dirección y teléfono de la sede de la venta.
+  const blocks = headerBlocks(await require('../../utils/branchContact').tenantForBranch(tenant, sale.branch_id));
 
   blocks.push(SEP);
   blocks.push(center(isInvoice ? 'FACTURA ELECTRÓNICA DE VENTA' : 'REMISIÓN', { bold: true, size: 'md' }));
@@ -246,7 +250,7 @@ async function buildReceiptTicket(receipt, tenant) {
   const source = isSale
     ? await models.Sale.findOne({ where: { id: receipt.source_id, tenant_id: receipt.tenant_id }, include: [{ model: models.Customer, as: 'customer' }] })
     : await models.WorkOrder.findOne({ where: { id: receipt.source_id, tenant_id: receipt.tenant_id }, include: [{ model: models.Customer, as: 'customer' }, { model: models.Vehicle, as: 'vehicle' }] });
-  const branch = receipt.branch_id ? await models.Branch.findByPk(receipt.branch_id, { attributes: ['name', 'address'] }) : null;
+  const branch = receipt.branch_id ? await models.Branch.findByPk(receipt.branch_id, { attributes: ['name', 'address', 'phone'] }) : null;
 
   const blocks = headerBlocks(tenant, { branch });
   blocks.push(SEP);
