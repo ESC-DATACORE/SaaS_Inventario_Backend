@@ -64,6 +64,7 @@ async function moveToAdvances({ order, customerId, portions, tenantId, userId, b
       // caja / cuadre lo cuentan por este lado en vez de por la OT).
       received_date: payment.date || new Date(),
       cash_session_id: payment.cash_session_id || null,
+      cash_box_id: payment.cash_box_id || null,
       reference_note: reason,
       triggers_iva: false,
       work_order_id: order.id,

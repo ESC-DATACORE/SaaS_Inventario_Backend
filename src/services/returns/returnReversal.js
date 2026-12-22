@@ -51,7 +51,7 @@ async function reversalMoneyFields({ amount, direction, body, tenantId, branchId
   let openSession = null;
   const cashCheck = await resolvePaymentSession(tenantId, branchId, transaction);
   openSession = cashCheck.session;
-  if (cashCheck.missing) throw badRequest('No hay una caja abierta en esta sede. Abre la caja antes de reversar la devolución.');
+  if (cashCheck.missing) throw badRequest(cashCheck.message || 'No hay una caja abierta en esta sede. Abre la caja antes de reversar la devolución.');
   const method = body.payment_method || 'Efectivo';
   if (direction === 'out') await assertCashAvailable(openSession, amount, method);
   return {

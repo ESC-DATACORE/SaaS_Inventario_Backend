@@ -84,6 +84,12 @@ const CashSession = sequelize.define('CashSession', {
   // Correcciones posteriores del faltante: [{ id, date, type: 'found'|'repaid',
   // amount, notes, user_id, journal_entry_id }]
   adjustments: { type: DataTypes.JSONB, defaultValue: [] },
+  // Desglose del efectivo por caja (cash_boxes), migración 2026122201:
+  // { [cash_box_id]: monto }. null = la sede no tiene cajas configuradas.
+  opening_by_box: { type: DataTypes.JSONB, allowNull: true },
+  expected_by_box: { type: DataTypes.JSONB, allowNull: true },
+  counted_by_box: { type: DataTypes.JSONB, allowNull: true },
+  differences_by_box: { type: DataTypes.JSONB, allowNull: true },
 }, {
   tableName: 'cash_sessions',
   underscored: true,

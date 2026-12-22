@@ -234,6 +234,7 @@ const DianReceivedDocument = require('./dian/DianReceivedDocument');
 const Expense = require('./finance/Expense');
 const CashSession = require('./finance/CashSession');
 const Receipt = require('./finance/Receipt');
+const CashBox = require('./finance/CashBox');
 const CustomerAdvance = require('./finance/CustomerAdvance');
 const CustomerAdvanceApplication = require('./finance/CustomerAdvanceApplication');
 const CustomerAdvanceAlert = require('./finance/CustomerAdvanceAlert');
@@ -315,6 +316,8 @@ Tenant.hasMany(CashSession, { foreignKey: 'tenant_id', as: 'cash_sessions' });
 CashSession.belongsTo(Tenant, { foreignKey: 'tenant_id', as: 'tenant' });
 Branch.hasMany(CashSession, { foreignKey: 'branch_id', as: 'cash_sessions' });
 CashSession.belongsTo(Branch, { foreignKey: 'branch_id', as: 'branch' });
+CashBox.belongsTo(Branch, { foreignKey: 'branch_id', as: 'branch' });
+CashBox.belongsTo(ChartOfAccount, { foreignKey: 'chart_of_account_id', as: 'chart_of_account' });
 CashSession.belongsTo(User, { foreignKey: 'opened_by', as: 'opener' });
 CashSession.belongsTo(User, { foreignKey: 'closed_by', as: 'closer' });
 User.hasMany(Expense, { foreignKey: 'created_by', as: 'created_expenses' });
@@ -1392,6 +1395,7 @@ module.exports = {
   Expense,
   CashSession,
   Receipt,
+  CashBox,
   CustomerAdvance,
   CustomerAdvanceApplication,
   CustomerAdvanceAlert,

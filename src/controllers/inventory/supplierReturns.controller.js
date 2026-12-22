@@ -183,7 +183,7 @@ async function settleSupplierReturn(supplierReturn, settlementInput, req, transa
   let openSession = null;
   const cashCheck = await resolvePaymentSession(tenantId, req.branch_id, transaction);
   openSession = cashCheck.session;
-  if (cashCheck.missing) throw badRequest('No hay una caja abierta en esta sede. Abre la caja antes de recibir el reintegro.');
+  if (cashCheck.missing) throw badRequest(cashCheck.message || 'No hay una caja abierta en esta sede. Abre la caja antes de recibir el reintegro.');
   const method = payment_method || 'Efectivo';
   return {
     fields: {

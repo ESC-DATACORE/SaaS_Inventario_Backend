@@ -45,6 +45,8 @@ const Receipt = sequelize.define('Receipt', {
     allowNull: true,
     references: { model: 'cash_sessions', key: 'id' },
   },
+  // Caja que recibió el efectivo (cash_boxes), migración 2026122201.
+  cash_box_id: { type: DataTypes.UUID, allowNull: true },
   amount: {
     type: DataTypes.DECIMAL(15, 2),
     allowNull: false,

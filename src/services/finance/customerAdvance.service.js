@@ -35,6 +35,7 @@ const httpError = (status, message) => Object.assign(new Error(message), { statu
 async function createCustomerAdvanceRecord({
   tenantId, branchId, userId, customerId, amount, method, bankAccountId,
   receivedDate, referenceNote, triggersIva = false, cashSessionId = null, projectId = null,
+  cashBoxId = null, cashBoxConcept = 'anticipos',
 }, transaction) {
   const value = Math.round(parseFloat(amount) * 100) / 100;
   if (!customerId) throw httpError(400, 'El cliente es obligatorio para registrar un anticipo');
@@ -55,6 +56,9 @@ async function createCustomerAdvanceRecord({
   const methodLabel = advanceMethodLabel(method);
   const selectedBankAccountId = await resolveSelectedBankAccountId(tenantId, bankAccountId, methodLabel, transaction);
   const advance_number = await generateAdvanceNumber(tenantId, transaction);
+  // Caja que recibe el efectivo (la elegida o la de la regla "anticipos").
+  const { resolveCashBoxId } = require('./cashBox.service');
+  const cash_box_id = await resolveCashBoxId({ tenantId, branchId, method: methodLabel, concept: cashBoxConcept, requestedId: cashBoxId, transaction });
 
   return CustomerAdvance.create({
     tenant_id: tenantId,
@@ -73,6 +77,7 @@ async function createCustomerAdvanceRecord({
       ? new Date(`${receivedDate}T12:00:00`)
       : (receivedDate || new Date()),
     cash_session_id: cashSessionId,
+    cash_box_id,
     reference_note: referenceNote || null,
     triggers_iva: !!triggersIva,
     project_id: projectId || null,
@@ -113,7 +118,7 @@ function splitExcess(splits, excess) {
     if (take <= 0) continue;
     kept[i].amount = Math.round((kept[i].amount - take) * 100) / 100;
     left = Math.round((left - take) * 100) / 100;
-    advanceParts.unshift({ method: kept[i].method, amount: take, bank_account_id: kept[i].bank_account_id || null });
+    advanceParts.unshift({ method: kept[i].method, amount: take, bank_account_id: kept[i].bank_account_id || null, ...(kept[i].cash_box_id ? { cash_box_id: kept[i].cash_box_id } : {}) });
   }
   return { splits: kept.filter(s => s.amount > 0), advanceParts, unassigned: left };
 }

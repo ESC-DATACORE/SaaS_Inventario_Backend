@@ -697,6 +697,12 @@ async function resolvePaymentAccount(tenantId, payment, t, {
   }
   const pm = String(payment.method || '').toLowerCase();
   if (pm.includes('efectivo') || pm.includes('cash')) {
+    // Caja de la sede (caja general, menor, motos…) con subcuenta propia.
+    if (payment.cash_box_id) {
+      const { CashBox } = require('../../models');
+      const box = await CashBox.findOne({ where: { id: payment.cash_box_id, tenant_id: tenantId }, attributes: ['chart_of_account_id'], transaction: t });
+      if (box?.chart_of_account_id) return box.chart_of_account_id;
+    }
     return getMappedAccountId(tenantId, cashEvent, t);
   }
   for (const event of bankEvents) {
@@ -782,7 +788,7 @@ async function generateExpenseEntry(expense, tenantId, userId, options = {}) {
       const expenseTax = Number(expense.tax_amount || 0);
       const deductibleTax = expenseTax > 0 && (await isIvaDeductible(tenantId, t)) ? expenseTax : 0;
       const creditAccount = isPaid
-        ? await resolvePaymentAccount(tenantId, { method: expense.payment_method, bank_account_id: expense.bank_account_id }, t, EXPENSE_ACCOUNTS)
+        ? await resolvePaymentAccount(tenantId, { method: expense.payment_method, bank_account_id: expense.bank_account_id, cash_box_id: (expense.payment_history || [])[0]?.cash_box_id || null }, t, EXPENSE_ACCOUNTS)
         : await getMappedAccountId(tenantId, 'expense_payable', t);
 
       const lines = [
@@ -884,17 +890,35 @@ async function generateExpensePaymentEntry(expense, payment, tenantId, userId, o
 async function generateCashSessionEntry(session, tenantId, userId, options = {}) {
   return safeAutoGenerate(async () => {
     const differences = session.differences || {};
-    const nonZero = Object.entries(differences).filter(([, v]) => Math.abs(Number(v || 0)) > 0.01);
+    // Con cajas (caja general, menor…), el efectivo se ajusta caja por caja
+    // contra su propia subcuenta: [etiqueta, diferencia, cash_box_id].
+    const byBox = session.differences_by_box && typeof session.differences_by_box === 'object' ? session.differences_by_box : null;
+    const items = [];
+    Object.entries(differences).forEach(([bucket, v]) => {
+      if (bucket === 'efectivo' && byBox) return;
+      items.push([bucket, Number(v || 0), null]);
+    });
+    if (byBox) Object.entries(byBox).forEach(([boxId, v]) => items.push(['efectivo', Number(v || 0), boxId]));
+    const nonZero = items.filter(([, v]) => Math.abs(v) > 0.01);
     if (nonZero.length === 0) return null; // caja cuadrada, nada que contabilizar
 
     const t = await sequelize.transaction();
     try {
       const lines = [];
 
-      for (const [bucket, rawDiff] of nonZero) {
+      for (const [bucketName, rawDiff, boxId] of nonZero) {
         const diff = Number(rawDiff);
-        const baseEvent = bucket === 'efectivo' ? 'sale_cash_account' : 'sale_bank_account';
-        const baseAccount = await getMappedAccountId(tenantId, baseEvent, t);
+        let baseAccount;
+        let bucket = bucketName;
+        if (boxId) {
+          const { CashBox } = require('../../models');
+          const box = await CashBox.findOne({ where: { id: boxId, tenant_id: tenantId }, attributes: ['name', 'chart_of_account_id'], transaction: t });
+          baseAccount = box?.chart_of_account_id || await getMappedAccountId(tenantId, 'sale_cash_account', t);
+          if (box?.name) bucket = `efectivo (${box.name})`;
+        } else {
+          const baseEvent = bucket === 'efectivo' ? 'sale_cash_account' : 'sale_bank_account';
+          baseAccount = await getMappedAccountId(tenantId, baseEvent, t);
+        }
 
         if (diff > 0) {
           // Sobrante: contado > esperado
@@ -1579,6 +1603,7 @@ async function generateAdvanceRefundEntry(refund, advance, tenantId, userId, opt
       const creditAccount = await resolvePaymentAccount(tenantId, {
         method: refund.method || advance.method,
         bank_account_id: refund.bank_account_id,
+        cash_box_id: refund.cash_box_id || null,
       }, t, SALE_ACCOUNTS);
       const liabilityAccount = await getMappedAccountId(tenantId, 'customer_advance_liability', t);
 

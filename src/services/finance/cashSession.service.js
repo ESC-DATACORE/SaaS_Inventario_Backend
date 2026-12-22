@@ -42,6 +42,12 @@ async function isOpenCashSessionRequired(tenantId) {
 async function resolvePaymentSession(tenantId, branchId, transaction) {
   if (!(await isTreasuryEnabled(tenantId))) return { session: null, missing: false };
   const session = await getOpenSession(tenantId, branchId, transaction);
+  // Caja de un día anterior que no se cerró: no recibe movimientos de hoy
+  // (se mezclarían con los de ese día). Se bloquea aunque la empresa no
+  // exija caja abierta, con el mensaje para el usuario en `message`.
+  if (session && isStaleSession(session)) {
+    return { session: null, missing: true, stale: session, message: staleSessionMessage(session) };
+  }
   if (session) return { session, missing: false };
   return { session: null, missing: await isOpenCashSessionRequired(tenantId) };
 }
@@ -74,15 +80,43 @@ async function assertCashAvailable(session, amount, method) {
  * bloquea: sin Tesorería, sin sede o sin caja abierta devuelve {} y el pago
  * sigue entrando al cuadre por fecha y sede como antes.
  */
-async function outflowSessionLink(tenantId, branchId, transaction) {
+async function outflowSessionLink(tenantId, branchId, transaction, { method = null, concept = 'gastos', cashBoxId = null } = {}) {
   if (!branchId) return {};
+  const link = {};
   try {
-    if (!(await isTreasuryEnabled(tenantId))) return {};
-    const session = await getOpenSession(tenantId, branchId, transaction);
-    return session ? { cash_session_id: session.id, branch_id: branchId } : {};
-  } catch {
-    return {};
+    if (await isTreasuryEnabled(tenantId)) {
+      const session = await getOpenSession(tenantId, branchId, transaction);
+      // Una caja de otro día no se lleva salidas de hoy (entra por fecha a la de hoy).
+      if (session && !isStaleSession(session)) Object.assign(link, { cash_session_id: session.id, branch_id: branchId });
+    }
+  } catch { /* nunca bloquea */ }
+  // Caja de la que sale el efectivo (caja menor, caja general…): la elegida o
+  // la que recibe el concepto (gastos / compras).
+  if (method) {
+    try {
+      const { resolveCashBoxId } = require('./cashBox.service');
+      const id = await resolveCashBoxId({ tenantId, branchId, method, concept, requestedId: cashBoxId, transaction });
+      if (id) link.cash_box_id = id;
+    } catch { /* sin caja: cuenta de caja mapeada */ }
   }
+  return link;
 }
 
-module.exports = { getOpenSession, isTreasuryEnabled, isOpenCashSessionRequired, resolvePaymentSession, assertCashAvailable, outflowSessionLink };
+// ── Control por fecha ───────────────────────────────────────────────────────
+// Una caja es del día de su session_date (hora Colombia). Abierta y de un día
+// anterior = "vencida": hay que cerrarla y abrir la de hoy.
+function todayCo() {
+  return require('../../utils/colombiaTime').coDay(new Date());
+}
+function sessionDay(session) {
+  return String(session?.session_date || '').slice(0, 10);
+}
+function isStaleSession(session) {
+  return !!session && session.status === 'open' && sessionDay(session) < todayCo();
+}
+function staleSessionMessage(session) {
+  const d = sessionDay(session).split('-').reverse().join('/');
+  return `La caja abierta de esta sede es del ${d} y no se cerró. Ciérrala en Tesorería → Caja y abre la caja de hoy para seguir registrando pagos.`;
+}
+
+module.exports = { isStaleSession, staleSessionMessage, todayCo, getOpenSession, isTreasuryEnabled, isOpenCashSessionRequired, resolvePaymentSession, assertCashAvailable, outflowSessionLink };

@@ -225,6 +225,7 @@ const accountsPayableRoutes         = require('./routes/accounts-payable.routes'
 const expensesRoutes                = require('./routes/expenses.routes');
 const cashflowRoutes                = require('./routes/cashflow.routes');
 const cashSessionsRoutes            = require('./routes/cashSessions.routes');
+const cashBoxesRoutes               = require('./routes/cashBoxes.routes');
 const receiptsRoutes                = require('./routes/receipts.routes');
 const posTicketsRoutes              = require('./routes/posTickets.routes');
 const customerAdvancesRoutes        = require('./routes/customer-advances.routes');
@@ -383,6 +384,9 @@ app.use('/api/expenses',                       authMiddleware, tenantMiddleware,
 app.use('/api/payment-batches',                authMiddleware, tenantMiddleware, requireModule('treasury'), paymentBatchesRoutes);
 app.use('/api/cashflow',                       authMiddleware, tenantMiddleware, branchMiddleware, requireModule('treasury'), cashflowRoutes);
 app.use('/api/cash-sessions',                  authMiddleware, tenantMiddleware, branchMiddleware, requireModule('treasury'), cashSessionsRoutes);
+// Cajas por sede (caja general, menor, motos…): sin exigir Tesorería, el
+// efectivo de ventas y gastos se reparte por caja también sin cuadre.
+app.use('/api/cash-boxes',                     authMiddleware, tenantMiddleware, branchMiddleware, cashBoxesRoutes);
 app.use('/api/receipts',                       authMiddleware, tenantMiddleware, branchMiddleware, requireModule('treasury'), receiptsRoutes);
 app.use('/api/pos-tickets',                    authMiddleware, tenantMiddleware, branchMiddleware, posTicketsRoutes);
 app.use('/api/customer-advances',              authMiddleware, tenantMiddleware, branchMiddleware, requireModule('receivables'), customerAdvancesRoutes);

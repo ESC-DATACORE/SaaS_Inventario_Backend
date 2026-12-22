@@ -34,7 +34,7 @@ const createAdvance = async (req, res) => {
     const tenant_id = req.tenant_id;
     const branch_id = req.branch_id;
     const user_id = req.user_id || req.user?.id;
-    const { customer_id, amount, method, received_date, reference_note, triggers_iva, bank_account_id, project_id } = req.body;
+    const { customer_id, amount, method, received_date, reference_note, triggers_iva, bank_account_id, project_id, cash_box_id } = req.body;
 
     if (!customer_id) {
       await transaction.rollback();
@@ -52,7 +52,7 @@ const createAdvance = async (req, res) => {
     openSession = cashCheck.session;
     if (cashCheck.missing) {
       await transaction.rollback();
-      return res.status(400).json({ success: false, message: 'No hay una caja abierta en esta sede. Abre la caja antes de registrar anticipos.' });
+      return res.status(400).json({ success: false, message: cashCheck.message || 'No hay una caja abierta en esta sede. Abre la caja antes de registrar anticipos.' });
     }
 
     const advance = await createCustomerAdvanceRecord({
@@ -68,6 +68,7 @@ const createAdvance = async (req, res) => {
       triggersIva: triggers_iva,
       cashSessionId: openSession?.id || null,
       projectId: project_id || null,
+      cashBoxId: cash_box_id || null,
     }, transaction);
 
     await transaction.commit();
@@ -383,7 +384,7 @@ const refundAdvance = async (req, res) => {
     const tenant_id = req.tenant_id;
     const branch_id = req.branch_id;
     const user_id = req.user_id || req.user?.id;
-    const { amount, method, reason, bank_account_id } = req.body;
+    const { amount, method, reason, bank_account_id, cash_box_id } = req.body;
 
     if (!amount || parseFloat(amount) <= 0) {
       await transaction.rollback();
@@ -416,7 +417,7 @@ const refundAdvance = async (req, res) => {
     openSession = cashCheck.session;
     if (cashCheck.missing) {
       await transaction.rollback();
-      return res.status(400).json({ success: false, message: 'No hay una caja abierta en esta sede. Abre la caja antes de devolver anticipos.' });
+      return res.status(400).json({ success: false, message: cashCheck.message || 'No hay una caja abierta en esta sede. Abre la caja antes de devolver anticipos.' });
     }
 
     const refund_id = require('crypto').randomUUID();
@@ -429,6 +430,9 @@ const refundAdvance = async (req, res) => {
     const selectedBankAccountId = bank_account_id !== undefined
       ? await resolveSelectedBankAccountId(tenant_id, bank_account_id, effectiveMethod, transaction)
       : await resolveSelectedBankAccountId(tenant_id, advance.bank_account_id, effectiveMethod, transaction).catch(() => null);
+    // Caja de la que sale el efectivo: la elegida, o la misma que lo recibió.
+    const { resolveCashBoxId } = require('../../services/finance/cashBox.service');
+    const refundBoxId = await resolveCashBoxId({ tenantId: tenant_id, branchId: branch_id || advance.branch_id, method: effectiveMethod, concept: 'anticipos', requestedId: cash_box_id || advance.cash_box_id, transaction });
     const refund_history = [...(advance.refund_history || []), {
       refund_id,
       amount: refundAmount,
@@ -437,6 +441,7 @@ const refundAdvance = async (req, res) => {
       bank_account_id: selectedBankAccountId,
       // Caja de la que salió (cuadre de esa sesión, no de otra del mismo día).
       cash_session_id: openSession?.id || null,
+      cash_box_id: refundBoxId,
       branch_id: branch_id || advance.branch_id || null,
       user_id,
       reason: reason || null,
@@ -458,7 +463,7 @@ const refundAdvance = async (req, res) => {
       try {
         const { generateAdvanceRefundEntry } = require('../../services/accounting/autoEntries.service');
         await generateAdvanceRefundEntry(
-          { id: refund_id, amount: refundAmount, method: effectiveMethod, bank_account_id: selectedBankAccountId, refund_date },
+          { id: refund_id, amount: refundAmount, method: effectiveMethod, bank_account_id: selectedBankAccountId, cash_box_id: refundBoxId, refund_date },
           advance,
           tenant_id,
           user_id

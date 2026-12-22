@@ -109,6 +109,8 @@ const CustomerAdvance = sequelize.define('CustomerAdvance', {
     allowNull: true,
     references: { model: 'cash_sessions', key: 'id' },
   },
+  // Caja que recibió el efectivo (cash_boxes), migración 2026122201.
+  cash_box_id: { type: DataTypes.UUID, allowNull: true },
   reference_note: {
     type: DataTypes.TEXT,
     allowNull: true,

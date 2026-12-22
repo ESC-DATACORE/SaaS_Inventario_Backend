@@ -5,7 +5,7 @@
 // fecha de la caja, y los agrupa por método de pago normalizado.
 const { CashSession, Branch, User } = require('../../models');
 const { buildCashFlow, shiftDate } = require('./cashflow.controller');
-const { getOpenSession } = require('../../services/finance/cashSession.service');
+const { getOpenSession, isStaleSession, staleSessionMessage, todayCo } = require('../../services/finance/cashSession.service');
 const { parsePagination, buildPagination } = require('../../utils/pagination');
 const { coDay } = require('../../utils/colombiaTime');
 const { resolveBranchFilter, seesAllBranches } = require('../../utils/branchFilter');
@@ -73,7 +73,15 @@ const calculateExpected = async (session) => {
   });
 
   Object.keys(expected).forEach(k => { expected[k] = Math.round(expected[k] * 100) / 100; });
-  return { expected, transactionCount: relevant.length, transactions: relevant };
+  // Efectivo desglosado por caja (caja general, menor, motos…), si la sede
+  // tiene cajas configuradas: { amounts: { [cash_box_id]: monto }, boxes }.
+  let byBox = null;
+  try {
+    byBox = await require('../../services/finance/cashBox.service').expectedByBox(session, relevant, normalizeMethod);
+  } catch (err) {
+    console.warn('No se pudo desglosar el efectivo por caja:', err.message);
+  }
+  return { expected, transactionCount: relevant.length, transactions: relevant, byBox };
 };
 
 // GET /api/cash-sessions/current?branch_id=
@@ -91,8 +99,10 @@ const getCurrentSession = async (req, res) => {
 
     if (!session) return res.json({ success: true, data: null });
 
-    const { expected, transactionCount } = await calculateExpected(session);
-    res.json({ success: true, data: { ...session.toJSON(), live_expected_amounts: expected, transaction_count: transactionCount } });
+    const { expected, transactionCount, byBox } = await calculateExpected(session);
+    // is_stale: caja de un día anterior sin cerrar (no recibe pagos de hoy).
+    const stale = isStaleSession(session);
+    res.json({ success: true, data: { ...session.toJSON(), live_expected_amounts: expected, live_expected_by_box: byBox?.amounts || null, cash_boxes: byBox?.boxes || [], transaction_count: transactionCount, is_stale: stale, stale_message: stale ? staleSessionMessage(session) : null, today: todayCo() } });
   } catch (error) {
     console.error('Error obteniendo caja actual:', error);
     res.status(500).json({ success: false, message: 'Error obteniendo caja actual' });
@@ -104,13 +114,31 @@ const openSession = async (req, res) => {
   try {
     const tenant_id = req.user.tenant_id;
     const user_id = req.user.id;
-    const { session_date, opening_amount, notes } = req.body;
+    const { session_date, notes } = req.body;
+    let { opening_amount } = req.body;
     const branch_id = branchFor(req, req.body.branch_id);
+    // Base por caja (caja general, menor…): la base total es la suma.
+    let openingByBox = null;
+    if (req.body.opening_by_box && typeof req.body.opening_by_box === 'object') {
+      openingByBox = {};
+      for (const [boxId, v] of Object.entries(req.body.opening_by_box)) {
+        const n = parseFloat(v);
+        if (isNaN(n) || n < 0) return res.status(400).json({ success: false, message: 'La base de cada caja debe ser un monto válido' });
+        openingByBox[boxId] = Math.round(n * 100) / 100;
+      }
+      opening_amount = Math.round(Object.values(openingByBox).reduce((s, v) => s + v, 0) * 100) / 100;
+    }
 
     if (!branch_id) return res.status(400).json({ success: false, message: 'Selecciona una sede' });
     if (!session_date) return res.status(400).json({ success: false, message: 'Falta la fecha de apertura' });
     if (opening_amount === undefined || opening_amount === null || isNaN(parseFloat(opening_amount)) || parseFloat(opening_amount) < 0) {
       return res.status(400).json({ success: false, message: 'La base de apertura debe ser un monto válido' });
+    }
+
+    // Control por fecha: la caja es la del día (hora Colombia). Abrirla con
+    // otra fecha mezclaría los movimientos de días distintos.
+    if (String(session_date).slice(0, 10) !== todayCo()) {
+      return res.status(400).json({ success: false, message: 'La caja solo se puede abrir con la fecha de hoy.' });
     }
 
     const branch = await Branch.findOne({ where: { id: branch_id, tenant_id } });
@@ -130,6 +158,7 @@ const openSession = async (req, res) => {
       session_date,
       status: 'open',
       opening_amount: parseFloat(opening_amount),
+      opening_by_box: openingByBox,
       opening_notes: notes || null,
       opened_by: user_id,
       opened_at: new Date(),
@@ -154,12 +183,14 @@ const getSessionSummary = async (req, res) => {
     const session = await CashSession.findOne({ where: { id, tenant_id } });
     if (!session || outOfScope(req, session)) return res.status(404).json({ success: false, message: 'Caja no encontrada' });
 
-    const { expected, transactionCount } = await calculateExpected(session);
+    const { expected, transactionCount, byBox } = await calculateExpected(session);
     res.json({
       success: true,
       data: {
         session,
         expected_amounts: expected,
+        expected_by_box: byBox?.amounts || null,
+        cash_boxes: byBox?.boxes || [],
         transaction_count: transactionCount,
       },
     });
@@ -175,7 +206,7 @@ const closeSession = async (req, res) => {
     const tenant_id = req.user.tenant_id;
     const user_id = req.user.id;
     const { id } = req.params;
-    const { counted_amounts, notes, shortage_treatment, shortage_user_id } = req.body;
+    const { counted_amounts, counted_by_box, notes, shortage_treatment, shortage_user_id } = req.body;
 
     const session = await CashSession.findOne({ where: { id, tenant_id } });
     if (!session || outOfScope(req, session)) return res.status(404).json({ success: false, message: 'Caja no encontrada' });
@@ -192,7 +223,21 @@ const closeSession = async (req, res) => {
     // Se recalcula el esperado en el momento del cierre (no se confía en lo
     // que mandó el frontend), para reflejar cualquier movimiento de último
     // minuto y evitar manipulación del cuadre.
-    const { expected } = await calculateExpected(session);
+    const { expected, byBox } = await calculateExpected(session);
+
+    // Con cajas: el efectivo se cuenta caja por caja y el total es la suma.
+    let byBoxFields = {};
+    if (byBox) {
+      const countedBox = {};
+      const diffBox = {};
+      Object.keys(byBox.amounts).forEach((boxId) => {
+        const raw = counted_by_box ? parseFloat(counted_by_box[boxId]) : NaN;
+        countedBox[boxId] = isNaN(raw) ? 0 : Math.round(raw * 100) / 100;
+        diffBox[boxId] = Math.round((countedBox[boxId] - byBox.amounts[boxId]) * 100) / 100;
+      });
+      if (counted_by_box) counted.efectivo = Math.round(Object.values(countedBox).reduce((s, v) => s + v, 0) * 100) / 100;
+      byBoxFields = { expected_by_box: byBox.amounts, counted_by_box: counted_by_box ? countedBox : null, differences_by_box: counted_by_box ? diffBox : null };
+    }
 
     const differences = {};
     Object.keys(ZERO_BUCKET).forEach(k => {
@@ -222,6 +267,7 @@ const closeSession = async (req, res) => {
       closed_by: user_id,
       closed_at: new Date(),
       ...shortageFields,
+      ...byBoxFields,
     });
 
     // Asiento contable en borrador si hubo sobrante/faltante (no bloqueante:

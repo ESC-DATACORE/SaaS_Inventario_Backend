@@ -167,7 +167,7 @@ const createExpense = async (req, res) => {
     const {
       category, description, supplier_id, expense_date, due_date,
       total_amount, payment_method, is_recurring, receipt_url, notes,
-      branch_id, paid_now, bank_account_id,
+      branch_id, paid_now, bank_account_id, cash_box_id,
       // Documento Soporte DIAN (Fase 2) — subtotal/tax_rate/tax_amount son
       // opcionales para no romper llamadas existentes (frontend viejo /
       // integraciones): si no llega `subtotal`, se mantiene el
@@ -222,7 +222,7 @@ const createExpense = async (req, res) => {
     const initialStatus = paid_now ? 'paid' : 'pending';
     // Ligado a la caja abierta de la sede: el cierre de caja lo muestra como salida.
     const sessionLink = paid_now
-      ? await require('../../services/finance/cashSession.service').outflowSessionLink(tenant_id, branch_id || req.branch_id || null, transaction)
+      ? await require('../../services/finance/cashSession.service').outflowSessionLink(tenant_id, branch_id || req.branch_id || null, transaction, { method: payment_method || 'Efectivo', concept: 'gastos', cashBoxId: cash_box_id })
       : {};
     const initialHistory = paid_now
       // Lleva su propio asiento de pago (journal_entry_id), igual que un pago
@@ -445,7 +445,7 @@ const registerPayment = async (req, res) => {
     const { id } = req.params;
     const tenant_id = req.user.tenant_id;
     const userId = req.user.id;
-    const { amount, payment_method, payment_date, notes, bank_account_id } = req.body;
+    const { amount, payment_method, payment_date, notes, bank_account_id, cash_box_id } = req.body;
 
     // Mismo registro que un lote de pagos (services/payments/documentPayments.service.js).
     let registered;
@@ -453,7 +453,7 @@ const registerPayment = async (req, res) => {
       const { registerExpensePayment } = require('../../services/payments/documentPayments.service');
       registered = await registerExpensePayment({
         tenantId: tenant_id, userId, expenseId: id, amount, method: payment_method, date: payment_date, notes, bankAccountId: bank_account_id,
-        branchId: req.branch_id || null, linkCashSession: true,
+        branchId: req.branch_id || null, linkCashSession: true, cashBoxId: cash_box_id || null,
       }, transaction);
     } catch (e) {
       if (!transaction.finished) await transaction.rollback();

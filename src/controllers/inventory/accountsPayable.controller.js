@@ -421,7 +421,7 @@ const registerPayment = async (req, res) => {
     const { id } = req.params;
     const tenantId = req.user.tenant_id;
     const userId = req.user.id;
-    const { amount, payment_method, payment_date, notes, bank_account_id } = req.body;
+    const { amount, payment_method, payment_date, notes, bank_account_id, cash_box_id } = req.body;
 
     // Mismo registro que un lote de pagos (services/payments/documentPayments.service.js).
     let registered;
@@ -429,7 +429,7 @@ const registerPayment = async (req, res) => {
       const { registerPurchasePayment } = require('../../services/payments/documentPayments.service');
       registered = await registerPurchasePayment({
         tenantId, userId, purchaseId: id, amount, method: payment_method, date: payment_date, notes, bankAccountId: bank_account_id,
-        branchId: req.branch_id || null, linkCashSession: true,
+        branchId: req.branch_id || null, linkCashSession: true, cashBoxId: cash_box_id || null,
       }, transaction);
     } catch (e) {
       await transaction.rollback();

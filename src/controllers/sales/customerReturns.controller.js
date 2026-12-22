@@ -611,7 +611,7 @@ async function settleCustomerReturn(customerReturn, settlementInput, ctx, transa
   let openSession = null;
   const cashCheck = await resolvePaymentSession(tenantId, ctx.branch_id, transaction);
   openSession = cashCheck.session;
-  if (cashCheck.missing) throw badRequest('No hay una caja abierta en esta sede. Abre la caja antes de devolver dinero.');
+  if (cashCheck.missing) throw badRequest(cashCheck.message || 'No hay una caja abierta en esta sede. Abre la caja antes de devolver dinero.');
   const method = payment_method || 'Efectivo';
   // Efectivo: que lo haya en la caja (según el cuadre de la sesión).
   await assertCashAvailable(openSession, calc.money_back, method);

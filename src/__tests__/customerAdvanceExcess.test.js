@@ -19,6 +19,11 @@ describe('splitExcess', () => {
     expect(r.unassigned).toBe(0);
   });
 
+  test('el excedente en efectivo conserva la caja del pago', () => {
+    const r = splitExcess([{ method: 'cash', amount: 50000, cash_box_id: 'caja-motos' }], 5000);
+    expect(r.advanceParts).toEqual([{ method: 'cash', amount: 5000, bank_account_id: null, cash_box_id: 'caja-motos' }]);
+  });
+
   test('si el último medio no alcanza, toma del anterior y quita los que quedan en 0', () => {
     const r = splitExcess([
       { method: 'cash', amount: 50000 },

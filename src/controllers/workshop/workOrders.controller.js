@@ -3649,10 +3649,10 @@ async function generateSaleCore(req) {
     if (Array.isArray(req.body.payment_splits)) {
       for (const sp of req.body.payment_splits) {
         const amount = woPayments.round2(parseFloat(sp?.amount) || 0);
-        if (amount > 0) checkoutParts.push({ method: sp.method || 'cash', amount, bank_account_id: sp.bank_account_id || null });
+        if (amount > 0) checkoutParts.push({ method: sp.method || 'cash', amount, bank_account_id: sp.bank_account_id || null, cash_box_id: sp.cash_box_id || null });
       }
     } else if (parseFloat(req.body.paid_amount) > 0) {
-      checkoutParts.push({ method: req.body.payment_method || 'cash', amount: woPayments.round2(parseFloat(req.body.paid_amount)), bank_account_id: req.body.bank_account_id || null });
+      checkoutParts.push({ method: req.body.payment_method || 'cash', amount: woPayments.round2(parseFloat(req.body.paid_amount)), bank_account_id: req.body.bank_account_id || null, cash_box_id: req.body.cash_box_id || null });
     }
     const checkoutRoom = woPayments.round2(Math.max(saleTotalAmount - woPaid, 0));
     const checkoutAsked = woPayments.round2(checkoutParts.reduce((sum, p) => sum + p.amount, 0));
@@ -3666,9 +3666,10 @@ async function generateSaleCore(req) {
       const cashCheck = await resolvePaymentSession(tenant_id, req.branch_id, transaction);
       if (cashCheck.missing) {
         await transaction.rollback();
-        return reply(400, { success: false, message: 'No hay una caja abierta en esta sede. Abre la caja antes de registrar pagos.' });
+        return reply(400, { success: false, message: cashCheck.message || 'No hay una caja abierta en esta sede. Abre la caja antes de registrar pagos.' });
       }
       checkoutSession = cashCheck.session;
+      const { resolveCashBoxId } = require('../../services/finance/cashBox.service');
       let room = checkoutRoom;
       for (const part of checkoutParts) {
         const amount = woPayments.round2(Math.min(part.amount, room));
@@ -3684,6 +3685,8 @@ async function generateSaleCore(req) {
           user_id: req.user.id,
           notes: `Pago recibido al facturar la OT ${order.order_number}`,
           cash_session_id: checkoutSession?.id || null,
+          // Caja del efectivo: la elegida o la que recibe "taller".
+          cash_box_id: await resolveCashBoxId({ tenantId: tenant_id, branchId: req.branch_id, method: part.method, concept: 'taller', requestedId: part.cash_box_id, transaction }),
           branch_id: req.branch_id,
         });
       }
@@ -3795,6 +3798,7 @@ async function generateSaleCore(req) {
           source_id: sale.id,
           payment_id: p.payment_id,
           cash_session_id: p.cash_session_id,
+          cash_box_id: p.cash_box_id || null,
           amount: p.amount,
           method: p.method,
           payment_date: p.date,
@@ -4254,7 +4258,7 @@ const registerPayment = async (req, res) => {
     const { id } = req.params;
     const tenant_id = req.user.tenant_id;
     const userId = req.user.id;
-    const { amount, payment_method, payment_date, notes, bank_account_id } = req.body;
+    const { amount, payment_method, payment_date, notes, bank_account_id, cash_box_id } = req.body;
 
     if (!amount || parseFloat(amount) <= 0) {
       await transaction.rollback();
@@ -4307,11 +4311,13 @@ const registerPayment = async (req, res) => {
     openSession = cashCheck.session;
     if (cashCheck.missing) {
       await transaction.rollback();
-      return res.status(400).json({ success: false, message: 'No hay una caja abierta en esta sede. Abre la caja antes de registrar pagos.' });
+      return res.status(400).json({ success: false, message: cashCheck.message || 'No hay una caja abierta en esta sede. Abre la caja antes de registrar pagos.' });
     }
 
     const effectiveMethod = payment_method || 'cash';
     const selectedBankAccountId = await resolveSelectedBankAccountId(tenant_id, bank_account_id, effectiveMethod, transaction);
+    const { resolveCashBoxId } = require('../../services/finance/cashBox.service');
+    const cashBoxId = await resolveCashBoxId({ tenantId: tenant_id, branchId: req.branch_id, method: effectiveMethod, concept: 'taller', requestedId: cash_box_id, transaction });
     const payment_id = require('crypto').randomUUID();
     const effectiveDate = payment_date || new Date();
 
@@ -4332,6 +4338,7 @@ const registerPayment = async (req, res) => {
       source_id: order.id,
       payment_id,
       cash_session_id: openSession?.id || null,
+      cash_box_id: cashBoxId,
       amount: effectiveAmount,
       method: effectiveMethod,
       payment_date: effectiveDate,
@@ -4349,6 +4356,7 @@ const registerPayment = async (req, res) => {
       user_id: userId,
       notes: notes || null,
       cash_session_id: openSession?.id || null,
+      cash_box_id: cashBoxId,
       branch_id: req.branch_id,
       receipt_number,
     };

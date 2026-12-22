@@ -1300,7 +1300,7 @@ const confirm = async (req, res) => {
     const { id } = req.params;
     const tenantId = req.tenant_id;
     const userId = req.user_id || req.user?.id;
-    const { payment_method, paid_amount, document_type, bank_account_id, payment_splits, credit_days, advance_amount, excess_advance_amount } = req.body;
+    const { payment_method, paid_amount, document_type, bank_account_id, payment_splits, credit_days, advance_amount, excess_advance_amount, cash_box_id } = req.body;
 
     if (!payment_method) {
       return res.status(400).json({ success: false, message: 'Debe especificar el método de pago' });
@@ -1327,6 +1327,7 @@ const confirm = async (req, res) => {
             method: sp.method,
             amount: splitAmount,
             bank_account_id: await resolveSelectedBankAccountId(tenantId, sp.bank_account_id, sp.method),
+            cash_box_id: sp.cash_box_id || null,
           });
         }
       } else {
@@ -1357,7 +1358,7 @@ const confirm = async (req, res) => {
           return res.status(400).json({ success: false, message: 'El pago mixto no cubre nada de la venta después de separar el anticipo' });
         }
       } else {
-        excessAdvanceParts = [{ method: payment_method, amount: excessAdvanceAmount, bank_account_id: selectedBankAccountId }];
+        excessAdvanceParts = [{ method: payment_method, amount: excessAdvanceAmount, bank_account_id: selectedBankAccountId, cash_box_id: cash_box_id || null }];
       }
     }
 
@@ -1615,12 +1616,19 @@ const confirm = async (req, res) => {
         openSession = cashCheck.session;
         if (cashCheck.missing) {
           await transaction.rollback();
-          return res.status(400).json({ success: false, message: 'No hay una caja abierta en esta sede. Abre la caja antes de registrar pagos.' });
+          return res.status(400).json({ success: false, message: cashCheck.message || 'No hay una caja abierta en esta sede. Abre la caja antes de registrar pagos.' });
         }
 
         // in_sale_entry: se contabiliza dentro del asiento de la venta, una
         // línea por pago (ver salePaymentsForEntry en autoEntries.service.js).
-        const parts = splits || [{ method: payment_method, amount: amountPaid, bank_account_id: selectedBankAccountId }];
+        const parts = splits || [{ method: payment_method, amount: amountPaid, bank_account_id: selectedBankAccountId, cash_box_id: cash_box_id || null }];
+        // Caja de cada pago en efectivo: la elegida o la que diga la regla
+        // (venta de vehículos, taller o mostrador).
+        const { resolveCashBoxId, saleConcept } = require('../../services/finance/cashBox.service');
+        const boxConcept = await saleConcept(sale, transaction);
+        for (const part of parts) {
+          part.cash_box_id = await resolveCashBoxId({ tenantId, branchId: req.branch_id, method: part.method, concept: boxConcept, requestedId: part.cash_box_id, transaction });
+        }
         initialPayments = parts.map((part) => ({
           payment_id: require('crypto').randomUUID(),
           date: sale.sale_date || new Date(),
@@ -1631,6 +1639,7 @@ const confirm = async (req, res) => {
           user_id: userId,
           notes: 'Pago registrado al confirmar la venta',
           cash_session_id: openSession?.id || null,
+          cash_box_id: part.cash_box_id || null,
           branch_id: req.branch_id,
         }));
       }
@@ -1679,6 +1688,7 @@ const confirm = async (req, res) => {
             source_id: sale.id,
             payment_id: initialPayment.payment_id,
             cash_session_id: openSession?.id || null,
+            cash_box_id: initialPayment.cash_box_id || null,
             amount: initialPayment.amount,
             method: initialPayment.method,
             payment_date: initialPayment.date,
@@ -1703,7 +1713,7 @@ const confirm = async (req, res) => {
           openSession = cashCheck.session;
           if (cashCheck.missing) {
             await transaction.rollback();
-            return res.status(400).json({ success: false, message: 'No hay una caja abierta en esta sede. Abre la caja antes de registrar anticipos.' });
+            return res.status(400).json({ success: false, message: cashCheck.message || 'No hay una caja abierta en esta sede. Abre la caja antes de registrar anticipos.' });
           }
         }
         for (const part of excessAdvanceParts) {
@@ -1718,6 +1728,7 @@ const confirm = async (req, res) => {
             receivedDate: sale.sale_date || new Date(),
             referenceNote: `Excedente del pago de ${updateData.sale_number || sale.sale_number}`,
             cashSessionId: openSession?.id || null,
+            cashBoxId: part.cash_box_id || null,
           }, transaction));
         }
       }
@@ -2065,7 +2076,7 @@ const registerPayment = async (req, res) => {
     const { id } = req.params;
     const tenantId = req.tenant_id;
     const userId = req.user.id;
-    const { amount, payment_method, payment_date, notes, bank_account_id, excess_to_advance } = req.body;
+    const { amount, payment_method, payment_date, notes, bank_account_id, excess_to_advance, cash_box_id } = req.body;
 
     if (!amount || parseFloat(amount) <= 0) {
       await transaction.rollback();
@@ -2109,12 +2120,14 @@ const registerPayment = async (req, res) => {
     openSession = cashCheck.session;
     if (cashCheck.missing) {
       await transaction.rollback();
-      return res.status(400).json({ success: false, message: 'No hay una caja abierta en esta sede. Abre la caja antes de registrar pagos.' });
+      return res.status(400).json({ success: false, message: cashCheck.message || 'No hay una caja abierta en esta sede. Abre la caja antes de registrar pagos.' });
     }
 
     const effectiveMethod = payment_method || sale.payment_method || 'Efectivo';
     const effectiveDate = payment_date || new Date();
     const selectedBankAccountId = await resolveSelectedBankAccountId(tenantId, bank_account_id, effectiveMethod, transaction);
+    const { resolveCashBoxId, saleConcept } = require('../../services/finance/cashBox.service');
+    const cashBoxId = await resolveCashBoxId({ tenantId, branchId: req.branch_id, method: effectiveMethod, concept: await saleConcept(sale, transaction), requestedId: cash_box_id, transaction });
     const { generateReceiptNumber } = require('../../services/finance/receiptNumber.service');
     const { Receipt } = require('../../models');
 
@@ -2139,6 +2152,7 @@ const registerPayment = async (req, res) => {
         receivedDate: effectiveDate,
         referenceNote: `Excedente del pago de ${sale.sale_number}${notes ? ` — ${notes}` : ''}`,
         cashSessionId: openSession?.id || null,
+        cashBoxId,
       }, transaction);
     }
     let toApply = Math.min(parseFloat(amount), remaining);
@@ -2166,6 +2180,7 @@ const registerPayment = async (req, res) => {
         source_id: target.id,
         payment_id,
         cash_session_id: openSession?.id || null,
+        cash_box_id: cashBoxId,
         amount: effectiveAmount,
         method: effectiveMethod,
         payment_date: effectiveDate,
@@ -2183,6 +2198,7 @@ const registerPayment = async (req, res) => {
         user_id: userId,
         notes: notes || null,
         cash_session_id: openSession?.id || null,
+        cash_box_id: cashBoxId,
         branch_id: req.branch_id,
         receipt_number,
       });

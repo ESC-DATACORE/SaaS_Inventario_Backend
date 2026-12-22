@@ -476,7 +476,7 @@ const createPurchase = async (req, res) => {
       paid_amount: isCash ? round2(total_amount - retentions.total) : 0,
       payment_history: isCash
         ? [creationCashPayment(round2(total_amount - retentions.total), payment_method || 'Efectivo', purchase_date || new Date(), user_id,
-          await outflowSessionLink(tenant_id, req.branch_id || null, t))]
+          await outflowSessionLink(tenant_id, req.branch_id || null, t, { method: payment_method || 'Efectivo', concept: 'compras', cashBoxId: req.body.cash_box_id || null }))]
         : [],
       invoice_number,
       reference,
@@ -974,7 +974,7 @@ const confirmPurchase = async (req, res) => {
   try {
     const { id } = req.params;
     const tenant_id = req.user.tenant_id;
-    const { payment_method, paid_amount, credit_days, bank_account_id } = req.body || {};
+    const { payment_method, paid_amount, credit_days, bank_account_id, cash_box_id } = req.body || {};
 
     const purchase = await Purchase.findOne({
       where: { id, tenant_id }
@@ -1014,7 +1014,7 @@ const confirmPurchase = async (req, res) => {
       // El pago indicado al confirmar reemplaza el de contado marcado al
       // crear la compra (si lo había) — si no, se contaría dos veces.
       const priorPayments = (purchase.payment_history || []).filter((p) => p.source !== CREATION_CASH_SOURCE);
-      const sessionLink = await outflowSessionLink(tenant_id, purchase.branch_id || req.branch_id || null);
+      const sessionLink = await outflowSessionLink(tenant_id, purchase.branch_id || req.branch_id || null, undefined, { method: payment_method || purchase.payment_method || 'Efectivo', concept: 'compras', cashBoxId: cash_box_id || null });
       const priorPaid = priorPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
       const totalPaid = round2(Math.min(priorPaid + effectiveAmount, net));
 

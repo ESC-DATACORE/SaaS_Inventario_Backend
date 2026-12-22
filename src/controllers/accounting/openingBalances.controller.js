@@ -204,7 +204,7 @@ exports.registerPayment = async (req, res) => {
     openSession = cashCheck.session;
     if (cashCheck.missing) {
       await t.rollback();
-      return res.status(400).json({ success: false, message: 'No hay una caja abierta en esta sede. Abre la caja antes de registrar pagos.' });
+      return res.status(400).json({ success: false, message: cashCheck.message || 'No hay una caja abierta en esta sede. Abre la caja antes de registrar pagos.' });
     }
     const effectiveMethod = payment_method || 'Efectivo';
     const selectedBankAccountId = await resolveSelectedBankAccountId(req.tenant_id, bank_account_id, effectiveMethod, t);
