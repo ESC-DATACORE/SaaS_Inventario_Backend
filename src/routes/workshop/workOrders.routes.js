@@ -40,6 +40,8 @@ router.patch('/:id/status', ctrl.changeStatus);
 // PUT /:id porque también aplica en 'listo', antes de generar el documento.
 router.patch('/:id/driver', ctrl.setDriver);
 router.patch('/:id/bill-to', ctrl.setBillTo);
+// Cobro dividido: quién paga cada línea (cliente o tercero).
+router.patch('/:id/items/:itemId/paid-by', ctrl.setItemPayer);
 // Bahía (pantalla de taller): aparte de PUT /:id porque también aplica en 'listo'.
 router.patch('/:id/bay', require('../../controllers/workshop/workshopBoard.controller').setOrderBay);
 router.post('/:id/revert-status', ctrl.revertStatus); // solo administrador — ver revertStatus en el controller

@@ -1,4 +1,5 @@
 const logger = require('../../config/logger');
+const { frontendBaseUrl } = require('../../utils/publicBaseUrl');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { sequelize } = require('../../config/database');
@@ -27,7 +28,7 @@ const User = sequelize.define('User', {
   updatedAt: 'updated_at',
 });
 
-const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
+const FRONTEND_URL = frontendBaseUrl('http://localhost:5173');
 
 /**
  * POST /auth/forgot-password

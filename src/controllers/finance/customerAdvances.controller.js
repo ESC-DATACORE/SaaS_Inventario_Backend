@@ -89,10 +89,12 @@ const createAdvance = async (req, res) => {
 const listAdvances = async (req, res) => {
   try {
     const tenant_id = req.tenant_id;
-    const { customer_id, branch_id, status, from_date, to_date, search, limit = 50, offset = 0 } = req.query;
+    const { customer_id, status, from_date, to_date, search, limit = 50, offset = 0 } = req.query;
 
     const where = { tenant_id };
     if (customer_id) where.customer_id = customer_id;
+    // Sede: solo el admin que ve todas filtra con ?branch_id; los demás, la suya.
+    const branch_id = require('../../utils/branchFilter').resolveBranchFilter(req);
     if (branch_id) where.branch_id = branch_id;
     if (status) where.status = status;
     if (from_date || to_date) {

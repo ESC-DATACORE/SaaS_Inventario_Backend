@@ -93,6 +93,13 @@ const SaleItem = sequelize.define('SaleItem', {
   notes: {
     type: DataTypes.TEXT,
   },
+  // Moto/vehículo vendido en esta línea (marca, línea, modelo, chasis, VIN,
+  // motor, color, cilindraje): va en el detalle del PDF y de la factura DIAN.
+  // Ver utils/saleItemVehicle.js.
+  vehicle_details: {
+    type: DataTypes.JSONB,
+    allowNull: true,
+  },
   // Técnico responsable de este ítem (puede diferir del técnico de la venta)
   technician_id: {
     type: DataTypes.UUID,

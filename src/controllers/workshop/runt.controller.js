@@ -106,19 +106,27 @@ const getCaptcha = async (req, res) => {
 const consultarVehiculo = async (req, res) => {
   try {
     const { placa, documento, tipoDocumento = 'C', captcha, idLibreCaptcha } = req.body;
+    // Consulta por VIN / número de chasis (tipoConsulta '2' del portal del
+    // RUNT): para la moto nueva que aún no tiene placa ni propietario.
+    const vin = String(req.body.vin || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const byVin = !!vin;
 
-    if (!placa)          return res.status(400).json({ success: false, message: 'La placa es requerida' });
-    if (!documento)      return res.status(400).json({ success: false, message: 'El documento es requerido' });
+    if (byVin) {
+      if (vin.length < 3 || vin.length > 17) return res.status(400).json({ success: false, message: 'El VIN / chasis debe tener entre 3 y 17 caracteres' });
+    } else {
+      if (!placa)        return res.status(400).json({ success: false, message: 'La placa es requerida' });
+      if (!documento)    return res.status(400).json({ success: false, message: 'El documento es requerido' });
+    }
     if (!captcha)        return res.status(400).json({ success: false, message: 'El captcha es requerido' });
     if (!idLibreCaptcha) return res.status(400).json({ success: false, message: 'ID de captcha inválido' });
 
-    const placaUpper = placa.toUpperCase().trim();
+    const placaUpper = byVin ? null : placa.toUpperCase().trim();
 
     const payload = {
-      procedencia: 'NACIONAL', tipoConsulta: '1',
-      placa: placaUpper, tipoDocumento, documento,
+      procedencia: 'NACIONAL', tipoConsulta: byVin ? '2' : '1',
+      placa: placaUpper, tipoDocumento: byVin ? 'C' : tipoDocumento, documento: byVin ? null : documento,
       captcha: captcha.trim(), idLibreCaptcha,
-      aseguradora: '', reCaptcha: null, rtm: null, soat: null, vin: null,
+      aseguradora: '', reCaptcha: null, rtm: null, soat: null, vin: byVin ? vin : null,
       valueCaptchaEncripted: '', verBannerSoat: true,
       configuracion: { tiempoInactividad: '900', tiempoCuentaRegresiva: '10' },
     };
@@ -157,7 +165,9 @@ const consultarVehiculo = async (req, res) => {
     if (!v || (!v.placa && !v.vin && !v.numSerie)) {
       logger.warn('RUNT no devolvió infoVehiculo utilizable:', { infoVehiculo: v });
       return res.status(404).json({
-        success: false, message: 'El RUNT no encontró información para esta placa y documento.',
+        success: false, message: byVin
+          ? 'El RUNT no encontró información para este VIN / chasis.'
+          : 'El RUNT no encontró información para esta placa y documento.',
       });
     }
 
@@ -166,7 +176,7 @@ const consultarVehiculo = async (req, res) => {
     // Peticiones secundarias: SOAT y RTM
     let soatData = [], rtmData = [];
 
-    if (sessionToken) {
+    if (sessionToken && !byVin) { // la moto nueva no tiene SOAT ni RTM
       const secondaryHeaders = {
         ...runtHeaders,
         'auth-token': `Bearer ${sessionToken}`,
@@ -249,6 +259,9 @@ const consultarVehiculo = async (req, res) => {
       year: v.modelo ? parseInt(v.modelo) : null, color: toTitle(v.color),
       vin: v.vin || v.numSerie || null, engine_number: v.numMotor || null,
       engine: v.cilindraje ? `${v.cilindraje}cc` : null,
+      // Para la venta de motos nuevas (datos de la línea de venta).
+      chassis: v.numChasis || v.vin || v.numSerie || null,
+      cylinder: v.cilindraje ? String(v.cilindraje) : null,
       fuel_type: FUEL_MAP[v.tipoCombustible?.toUpperCase()] || 'gasolina',
       vehicle_type: VEHICLE_TYPE_MAP[v.clase?.toUpperCase()] || 'automovil',
       soat_number, soat_expiry, tecnomecanica_number, tecnomecanica_expiry,

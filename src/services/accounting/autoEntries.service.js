@@ -916,10 +916,12 @@ async function generateCashSessionEntry(session, tenantId, userId, options = {})
         tenantId,
         {
           branchId: session.branch_id,
-          entryDate: session.session_date || session.closed_at || new Date(),
+          // Día del CIERRE (en Colombia), no el de apertura: una caja que quedó
+          // abierta semanas dejaba el sobrante/faltante en el mes en que se abrió.
+          entryDate: require('../../utils/colombiaTime').coDateStr(session.closed_at || new Date()),
           sourceType: 'cash_session',
           sourceId: session.id,
-          description: `Cierre de caja ${session.session_date} — ajuste por diferencias`,
+          description: `Cierre de caja abierta el ${session.session_date} (cerrada el ${require('../../utils/colombiaTime').coDateStr(session.closed_at || new Date())}) — ajuste por diferencias`,
           lines,
           createdBy: userId,
         },

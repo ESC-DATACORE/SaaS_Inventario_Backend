@@ -78,6 +78,8 @@ const getInternalConsumptions = async (req, res) => {
     if (status) where.status = status;
     if (start_date) where.consumption_date = { [Op.gte]: start_date };
     if (end_date) where.consumption_date = { ...where.consumption_date, [Op.lte]: end_date };
+    // Sede (por la bodega): quien no ve todas, solo la suya.
+    await require('../../utils/branchFilter').scopeWarehouseWhere(req, where);
 
     const { count, rows } = await InternalConsumption.findAndCountAll({
       where,

@@ -132,6 +132,13 @@ const WorkOrderItem = sequelize.define('WorkOrderItem', {
   // línea (horas de la línea = standard_hours × quantity). Productividad de
   // técnicos (services/workshop/laborTimes.service.js).
   standard_hours: { type: DataTypes.DECIMAL(8, 2), allowNull: true },
+  // Cobro dividido (OT que se cobra a un tercero, migración 2026122101):
+  // quién paga esta línea. NULL = la regla del tipo de orden
+  // (work_order_types.third_party_scope). Ver services/workshop/workOrderBilling.js.
+  paid_by: {
+    type: DataTypes.STRING(20), allowNull: true,
+    validate: { isIn: [['customer', 'third_party']] },
+  },
 }, {
   tableName: 'work_order_items',
   timestamps: true,

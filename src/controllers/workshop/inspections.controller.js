@@ -6,6 +6,7 @@
 // al final y no usa req.user.
 
 const logger = require('../../config/logger');
+const { frontendBaseUrl } = require('../../utils/publicBaseUrl');
 const audit = require('../../utils/audit');
 const { Tenant, VehicleInspection, Vehicle, User, VehicleRuntSnapshot, VehicleInspectionItem } = require('../../models');
 const svc = require('../../services/workshop/inspections.service');
@@ -16,7 +17,7 @@ const { resolveRecordSchemaByToken } = require('../../utils/publicTokenResolver'
 const { deliverWhatsApp, waResponse } = require('../../services/whatsappDelivery');
 const { eventTemplate } = require('../../services/waEventTemplates');
 
-const verifyUrlFor = (token) => `${process.env.FRONTEND_URL || 'https://tu-app.vercel.app'}/peritaje/${token}`;
+const verifyUrlFor = (token) => `${frontendBaseUrl('https://tu-app.vercel.app')}/peritaje/${token}`;
 
 const handler = (where, fallback, fn) => async (req, res) => {
   try {

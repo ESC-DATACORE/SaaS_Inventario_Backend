@@ -40,7 +40,7 @@ async function invoiceableTypeWhere(tenantId) {
 const invoicing = require('./remisionInvoicing.service');
 const { isRemisionHidingEnabled } = require('../../utils/remisionVisibility');
 // OT con conductor distinto al propietario se facturan al conductor.
-const { billingCustomerId, billedToWhere } = require('../workshop/workOrderBilling');
+const { billingCustomerId, billedToWhere, splitItemsByPayer } = require('../workshop/workOrderBilling');
 
 const { httpError } = invoicing;
 const OT_BILLABLE_STATUSES = ['listo', 'por_retirar', 'entregado'];
@@ -97,6 +97,12 @@ function orderBlockers(order) {
   if (billable.length === 0) reasons.push(`${label} no tiene ítems aprobados para facturar`);
   // Ver consolidateRemisiones: el descuento general no viaja en las líneas.
   if (parseFloat(order.discount_amount || 0) > 0) reasons.push(`${label} tiene descuento general: factúrala individualmente`);
+  // Cobro dividido: el cliente paga su parte en el mostrador. Al cerrarla
+  // sola, la remisión al tercero queda aquí lista para agrupar.
+  if (order.bill_to_customer_id) {
+    const { thirdParty, customer } = splitItemsByPayer(billable, order, order.order_type);
+    if (thirdParty.length && customer.length) reasons.push(`${label} tiene cobro dividido (una parte la paga el cliente): ciérrala sola; su remisión al tercero quedará aquí para agrupar`);
+  }
   return reasons;
 }
 
@@ -122,7 +128,8 @@ async function loadOrders(where) {
   return WorkOrder.findAll({
     where,
     include: [
-      { model: WorkOrderItem, as: 'items', attributes: ['id', 'approval_status'] },
+      { model: WorkOrderItem, as: 'items', attributes: ['id', 'approval_status', 'item_type', 'paid_by'] },
+      { model: WorkOrderType, as: 'order_type', attributes: ['id', 'third_party_scope'], required: false },
       { model: Vehicle, as: 'vehicle', attributes: ['id', 'plate'], required: false },
       { model: User, as: 'technician', attributes: ['id', 'first_name', 'last_name'], required: false },
       { model: Customer, as: 'customer', attributes: ['id', 'first_name', 'last_name', 'business_name'], required: false },

@@ -14,13 +14,15 @@ const clean = (body = {}) => {
   if (body.cost_third_party_id !== undefined) out.cost_third_party_id = body.cost_third_party_id || null;
   if (body.bills_third_party !== undefined) out.bills_third_party = !!body.bills_third_party;
   if (body.bill_to_customer_id !== undefined) out.bill_to_customer_id = body.bill_to_customer_id || null;
+  // Qué paga el tercero: todo / mano de obra y servicios / repuestos.
+  if (body.third_party_scope !== undefined) out.third_party_scope = ['all', 'labor', 'parts'].includes(body.third_party_scope) ? body.third_party_scope : 'all';
   if (body.service_conditions !== undefined) out.service_conditions = String(body.service_conditions || '').trim().slice(0, 20000) || null;
   if (body.sort_order !== undefined) out.sort_order = parseInt(body.sort_order, 10) || 0;
   if (body.is_active !== undefined) out.is_active = !!body.is_active;
   // Si genera factura, la cuenta de costo no aplica; si no factura, no hay a quién cobrar.
   if (out.generates_invoice === true) { out.cost_account_id = null; out.cost_third_party_id = null; }
   if (out.generates_invoice === false) { out.bill_to_customer_id = null; out.bills_third_party = false; }
-  if (out.bills_third_party === false) out.bill_to_customer_id = null;
+  if (out.bills_third_party === false) { out.bill_to_customer_id = null; out.third_party_scope = 'all'; }
   if (out.bill_to_customer_id) { out.generates_invoice = true; out.bills_third_party = true; }
   return out;
 };

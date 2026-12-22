@@ -106,6 +106,9 @@ const getCustomerReturns = async (req, res) => {
     if (status) where.status = status;
     if (start_date) where.return_date = { [Op.gte]: start_date };
     if (end_date) where.return_date = { ...where.return_date, [Op.lte]: end_date };
+    // Sede: la de la venta devuelta. Quien no ve todas, solo la suya.
+    const branchId = require('../../utils/branchFilter').resolveBranchFilter(req);
+    if (branchId) where['$sale.branch_id$'] = branchId;
 
     const { count, rows } = await CustomerReturn.findAndCountAll({
       where,

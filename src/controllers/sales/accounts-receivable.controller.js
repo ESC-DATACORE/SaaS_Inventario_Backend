@@ -7,17 +7,21 @@ const { normalizeOpeningBalanceAsSaleRow } = require('../../services/accounting/
 const { parsePagination, buildPagination } = require('../../utils/pagination');
 const { sequelize } = require('../../config/database');
 const { plateConditions } = require('../../utils/searchText');
+const { resolveBranchFilter } = require('../../utils/branchFilter');
 
 // Saldos iniciales de cartera (OpeningBalance 'receivable', registrados en
 // Contabilidad → Saldos Iniciales) con el mismo shape que una venta. Antes
 // existían en contabilidad pero no aparecían en Cuentas por Cobrar.
-const pendingOpeningReceivables = async (tenantId, { customer_id, from_date, to_date } = {}) => {
+// branchId: sede del usuario que no ve todas (ver receivableWhere); un saldo
+// inicial sin sede solo lo ve quien ve todas las sedes.
+const pendingOpeningReceivables = async (tenantId, { customer_id, from_date, to_date, branchId } = {}) => {
   const where = {
     tenant_id: tenantId,
     type: 'receivable',
     status: 'active',
     payment_status: { [Op.in]: ['pending', 'partial'] },
   };
+  if (branchId) where.branch_id = branchId;
   if (customer_id) where.customer_id = customer_id === 'none' ? null : customer_id;
   if (from_date || to_date) {
     where.issue_date = {};
@@ -77,7 +81,7 @@ const pendingSalesWhere = (req) => {
 // una vez al empezar a usar el sistema, así que se filtran en memoria).
 const filteredOpeningReceivables = async (req) => {
   const { customer_id, from_date, to_date, search } = req.query;
-  const rows = await pendingOpeningReceivables(req.tenant_id, { customer_id, from_date, to_date });
+  const rows = await pendingOpeningReceivables(req.tenant_id, { customer_id, from_date, to_date, branchId: resolveBranchFilter(req) });
   const needle = String(search || '').toLowerCase().trim();
   if (!needle) return rows;
   return rows.filter(inv =>
@@ -138,7 +142,7 @@ const loadPendingReceivables = async (req) => {
     order: [['sale_date', 'ASC']],
     attributes: RECEIVABLE_ATTRIBUTES,
   });
-  pendingInvoices.push(...await pendingOpeningReceivables(tenantId, { customer_id, from_date, to_date }));
+  pendingInvoices.push(...await pendingOpeningReceivables(tenantId, { customer_id, from_date, to_date, branchId: resolveBranchFilter(req) }));
 
   // Calcular totales
   let totalReceivable = 0;
@@ -388,7 +392,7 @@ const getCustomerAccountsReceivable = async (req, res) => {
       ],
       order: [['sale_date', 'DESC']]
     });
-    invoices.push(...await pendingOpeningReceivables(tenantId, { customer_id: customerId }));
+    invoices.push(...await pendingOpeningReceivables(tenantId, { customer_id: customerId, branchId: resolveBranchFilter(req) }));
 
     let totalBalance = 0;
     let totalOverdue = 0;
@@ -532,7 +536,7 @@ const getAgingReport = async (req, res) => {
       ],
       order: [['sale_date', 'ASC']]
     });
-    invoices.push(...await pendingOpeningReceivables(tenantId));
+    invoices.push(...await pendingOpeningReceivables(tenantId, { branchId: resolveBranchFilter(req) }));
 
     const today = new Date();
     const aging = {

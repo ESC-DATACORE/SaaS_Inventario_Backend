@@ -61,4 +61,23 @@ async function getBranchWarehouseIds(tenantId, branchId) {
   return warehouses.map(w => w.id);
 }
 
-module.exports = { resolveBranchFilter, getBranchWarehouseIds, seesAllBranches };
+/**
+ * Documentos de inventario sin branch_id propio (ajustes, conteos físicos,
+ * consumos internos): la sede sale de su bodega. Restringe `where[field]` a
+ * las bodegas de la sede que resolveBranchFilter devuelva; una bodega pedida
+ * por query que no sea de esa sede deja la consulta vacía.
+ *
+ * @returns {Promise<object>} el mismo `where`, modificado
+ */
+async function scopeWarehouseWhere(req, where, field = 'warehouse_id') {
+  const branchId = resolveBranchFilter(req);
+  if (!branchId) return where;
+  const { Op } = require('sequelize');
+  const ids = await getBranchWarehouseIds(req.tenant_id || req.user?.tenant_id, branchId);
+  const requested = where[field];
+  if (typeof requested === 'string') where[field] = ids.includes(requested) ? requested : { [Op.in]: [] };
+  else where[field] = { [Op.in]: ids };
+  return where;
+}
+
+module.exports = { resolveBranchFilter, getBranchWarehouseIds, seesAllBranches, scopeWarehouseWhere };

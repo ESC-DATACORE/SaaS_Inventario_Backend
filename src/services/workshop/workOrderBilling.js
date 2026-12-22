@@ -32,4 +32,48 @@ function billedToWhere(customerId) {
   };
 }
 
-module.exports = { billingCustomerId, billingCustomer, billedToWhere };
+// ── Cobro dividido ───────────────────────────────────────────────────────────
+// En una OT con tercero, cada línea la paga el tercero o el cliente (quien
+// trae el vehículo: conductor o propietario). Primero el ajuste de la línea
+// (work_order_items.paid_by); si no tiene, la regla del tipo de orden
+// (third_party_scope): 'all' todo al tercero, 'labor' mano de obra, servicios
+// y líneas libres al tercero y repuestos al cliente, 'parts' al revés.
+// Sin tercero en la OT, todo lo paga el cliente.
+const THIRD_PARTY_SCOPES = ['all', 'labor', 'parts'];
+const isPart = (item) => item?.item_type === 'repuesto';
+
+function itemPayer(item, order, orderType) {
+  if (!order?.bill_to_customer_id) return 'customer';
+  if (item?.paid_by === 'customer' || item?.paid_by === 'third_party') return item.paid_by;
+  return defaultPayer(item, orderType);
+}
+
+// Lo que propone la regla del tipo (sin el ajuste de la línea).
+function defaultPayer(item, orderType) {
+  const scope = THIRD_PARTY_SCOPES.includes(orderType?.third_party_scope) ? orderType.third_party_scope : 'all';
+  if (scope === 'labor') return isPart(item) ? 'customer' : 'third_party';
+  if (scope === 'parts') return isPart(item) ? 'third_party' : 'customer';
+  return 'third_party';
+}
+
+// Reparte las líneas de la OT entre los dos pagadores.
+function splitItemsByPayer(items, order, orderType) {
+  const thirdParty = [];
+  const customer = [];
+  for (const item of items || []) (itemPayer(item, order, orderType) === 'third_party' ? thirdParty : customer).push(item);
+  return { thirdParty, customer };
+}
+
+// Cliente que paga su parte en un cobro dividido: el conductor si lo hay,
+// si no el propietario (nunca el tercero).
+function ownCustomerId(order) {
+  return order?.driver_customer_id || order?.customer_id || null;
+}
+function ownCustomer(order) {
+  return order?.driver_customer_id ? (order.driver || null) : (order?.customer || null);
+}
+
+module.exports = {
+  billingCustomerId, billingCustomer, billedToWhere,
+  THIRD_PARTY_SCOPES, itemPayer, defaultPayer, splitItemsByPayer, ownCustomerId, ownCustomer,
+};

@@ -40,7 +40,7 @@ async function accountedPaymentIds(tenantId, paymentIds, transaction) {
  *
  * @param {object[]} portions - [{ payment, amount, accounted }]
  */
-async function moveToAdvances({ order, portions, tenantId, userId, branchId, reason, transaction }) {
+async function moveToAdvances({ order, customerId, portions, tenantId, userId, branchId, reason, transaction }) {
   const { CustomerAdvance } = require('../../models');
   const { generateAdvanceNumber } = require('../finance/advanceNumber.service');
   const results = [];
@@ -51,7 +51,8 @@ async function moveToAdvances({ order, portions, tenantId, userId, branchId, rea
       tenant_id: tenantId,
       branch_id: payment.branch_id || branchId,
       // Conductor, si la OT tiene uno distinto al propietario: es quien paga.
-      customer_id: require('./workOrderBilling').billingCustomerId(order),
+      // En un cobro dividido, quien llamó pasa el cliente (no el tercero).
+      customer_id: customerId || require('./workOrderBilling').billingCustomerId(order),
       advance_number: await generateAdvanceNumber(tenantId, transaction),
       amount: value,
       applied_amount: 0,

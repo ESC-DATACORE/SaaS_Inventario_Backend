@@ -8,6 +8,7 @@
 // resolver primero EN QUÉ SCHEMA vive el token antes de poder consultar
 // nada con el ORM normal.
 const { sequelize, EnsambladoraOrdenRevision, EnsambladoraOrdenGarantia, Tenant } = require('../../models');
+const { frontendBaseUrl } = require('../../utils/publicBaseUrl');
 const { runWithTenantSchema } = require('../../config/tenantContext');
 const { generarComprobantePDF } = require('../../services/ensambladora/comprobantePdfService');
 
@@ -73,7 +74,7 @@ function generarShareToken(tipo) {
       await registro.update({ share_token: token });
     }
 
-    const frontendUrl = process.env.FRONTEND_URL || 'https://tu-app.vercel.app';
+    const frontendUrl = frontendBaseUrl('https://tu-app.vercel.app');
     const shareUrl = `${frontendUrl}/ensambladora/seguimiento/${tipo}/${token}`;
     const whatsappText = encodeURIComponent(`Hola! Puedes consultar el seguimiento de tu ${tipo === 'garantia' ? 'garantía' : 'revisión'} aquí:\n${shareUrl}`);
 
@@ -180,7 +181,7 @@ function generarPdf(tipo) {
       return res.status(404).json({ success: false, code: 'no_encontrado', message: `No existe un registro de ${tipo} con ese id` });
     }
 
-    const frontendUrl = process.env.FRONTEND_URL || 'https://tu-app.vercel.app';
+    const frontendUrl = frontendBaseUrl('https://tu-app.vercel.app');
     const shareUrl = registro.share_token ? `${frontendUrl}/ensambladora/seguimiento/${tipo}/${registro.share_token}` : null;
 
     // Datos del CSA para la cabecera del PDF -- mismo criterio que el PDF

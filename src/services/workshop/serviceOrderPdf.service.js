@@ -162,9 +162,27 @@ async function qrBuffer(url) {
   try { return await QRCode.toBuffer(url, { margin: 1, width: 240 }); } catch { return null; }
 }
 
+const STUB_BASE_H = 118;
+const STUB_COND_SIZE = 6.5;
+
+// Condiciones del desprendible ya con las variables llenas ('' si no hay).
+function stubConditionsText(settings, vars) {
+  return settings.claim_stub && settings.claim_conditions?.trim()
+    ? fillTemplate(settings.claim_conditions.trim(), vars)
+    : '';
+}
+
+// Alto total del desprendible: base + bloque de condiciones (si las hay).
+function stubHeight(doc, settings, condText, width) {
+  if (!settings.claim_stub) return 0;
+  if (!condText) return STUB_BASE_H;
+  const h = doc.font('Helvetica').fontSize(STUB_COND_SIZE).heightOfString(condText, { width: width - 20, align: 'justify' });
+  return STUB_BASE_H + Math.min(h, BOTTOM - MARGIN - STUB_BASE_H - 20) + 8;
+}
+
 // Desprendible al pie de la página: lo que el cliente presenta para reclamar.
-async function drawClaimStub(doc, C, order, tenant, settings, shareUrl, width) {
-  const STUB_H = 118;
+async function drawClaimStub(doc, C, order, tenant, settings, shareUrl, width, condText = '') {
+  const STUB_H = stubHeight(doc, settings, condText, width);
   let y = doc.y;
   if (y > BOTTOM - STUB_H) { doc.addPage(); }
   y = BOTTOM - STUB_H;
@@ -199,6 +217,13 @@ async function drawClaimStub(doc, C, order, tenant, settings, shareUrl, width) {
   if (qr) {
     doc.image(qr, MARGIN + width - QR - 8, y + 8, { width: QR, height: QR });
     doc.font('Helvetica').fontSize(6).fillColor(C.gray).text('Escanee para consultar la orden', MARGIN + width - QR - 14, y + QR + 9, { width: QR + 12, align: 'center' });
+  }
+  if (condText) {
+    // Debajo del QR y de los datos, a todo el ancho del recuadro.
+    const cy = y + STUB_BASE_H - 12;
+    const maxH = STUB_H - STUB_BASE_H - 4;
+    doc.font('Helvetica').fontSize(STUB_COND_SIZE).fillColor(C.dark)
+      .text(condText, tx, cy, { width: width - 20, height: maxH, ellipsis: true, align: 'justify' });
   }
 }
 
@@ -241,7 +266,8 @@ async function generateServiceOrderPDFBuffer(order, tenant, opts = {}) {
     : '';
   const tail = [fillTemplate(settings.acceptance_text, vars), docsLine].filter(Boolean).join('\n');
   const tailH = doc.font('Helvetica').fontSize(7.5).heightOfString(tail, { width });
-  const stubRoom = settings.claim_stub ? 118 : 0;
+  const stubCond = stubConditionsText(settings, vars);
+  const stubRoom = stubHeight(doc, settings, stubCond, width);
   if (y + tailH + 70 > BOTTOM - stubRoom) { doc.addPage(); y = MARGIN; }
   doc.font('Helvetica').fontSize(7.5).fillColor(C.dark).text(tail, MARGIN, y, { width });
   y = doc.y + 8;
@@ -250,7 +276,7 @@ async function generateServiceOrderPDFBuffer(order, tenant, opts = {}) {
   y = drawSignatures(doc, C, labels, y, width);
   doc.y = y;
 
-  if (settings.claim_stub) await drawClaimStub(doc, C, order, tenant, settings, opts.shareUrl, width);
+  if (settings.claim_stub) await drawClaimStub(doc, C, order, tenant, settings, opts.shareUrl, width, stubCond);
 
   doc.end();
   return bufferPromise;

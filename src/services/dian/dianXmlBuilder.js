@@ -10,6 +10,7 @@
  */
 
 const crypto = require('crypto');
+const { lineDescriptionWithVehicle } = require('../../utils/saleItemVehicle');
 
 /* ──────────────────────────────────────────────────────────
  * CUFE (Código Único de Factura Electrónica) – SHA-384
@@ -253,7 +254,7 @@ function invoiceLinesXml(items) {
       </cac:TaxSubtotal>
     </cac:TaxTotal>
     <cac:Item>
-      <cbc:Description>${escXml(item.product_name || 'Producto/Servicio')}</cbc:Description>
+      <cbc:Description>${escXml(lineDescriptionWithVehicle(item.product_name || 'Producto/Servicio', item.vehicle_details))}</cbc:Description>
       <cac:StandardItemIdentification>
         <cbc:ID schemeID="999" schemeName="EAN">${escXml(item.product_sku || String(lineNum))}</cbc:ID>
       </cac:StandardItemIdentification>

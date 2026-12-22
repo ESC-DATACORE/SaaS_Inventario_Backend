@@ -6,6 +6,7 @@
 // condiciones comerciales, estado de aprobación por ítem y un bloque para
 // aceptarla (QR al link público o firma), y nada de pagos/saldos/DIAN.
 const PDFDocument = require('pdfkit');
+const { frontendBaseUrl } = require('../../utils/publicBaseUrl');
 const QRCode = require('qrcode');
 const { groupComboLines, collapseComboLinesForDian } = require('../../utils/comboLines');
 const { taxLinesFromItems } = require('../taxService');
@@ -48,7 +49,7 @@ function fmtDay(value) {
 }
 
 function publicQuoteUrl(sale) {
-  const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/$/, '');
+  const frontendUrl = frontendBaseUrl('');
   return sale.share_token && frontendUrl ? `${frontendUrl}/cotizacion/${sale.share_token}` : null;
 }
 

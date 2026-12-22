@@ -5,6 +5,7 @@ const https = require('https');
 const http = require('http');
 const QRCode = require('qrcode');
 const { groupComboLines, collapseComboLinesForDian } = require('../utils/comboLines');
+const { vehicleDetailPairs } = require('../utils/saleItemVehicle');
 const { meterLabel, defaultMeterUnit } = require('../constants/vehicleTypes');
 const { fmtCoDate, fmtCoDateTime } = require('../utils/colombiaTime');
 
@@ -462,12 +463,14 @@ const generateSalePDF = async (res, sale, tenant) => {
        nunca dispara este bloque, pero la venta de una moto/carro nuevo sí,
        para que la factura sirva como soporte ante el organismo de tránsito.
        ══════════════════════════════════════════════════════════ */
-    const vehicleItems = items.filter(item => item.product?.product_type === 'vehicle' && item.product?.vehicle);
+    // También la moto vendida con sus datos en la línea (vehicle_details, del RUNT por VIN).
+    const vehicleItems = items.filter(item => (item.product?.product_type === 'vehicle' && item.product?.vehicle) || vehicleDetailPairs(item.vehicle_details).length);
     if (vehicleItems.length > 0) {
       y += 14;
       for (const item of vehicleItems) {
-        const v = item.product.vehicle;
-        const fields = [
+        const v = item.product?.vehicle || {};
+        const lineFields = vehicleDetailPairs(item.vehicle_details);
+        const fields = lineFields.length ? lineFields : [
           ['Marca',    v.brand],
           ['Línea',    v.model],
           ['Modelo',   v.year],

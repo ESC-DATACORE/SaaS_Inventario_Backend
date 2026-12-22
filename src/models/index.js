@@ -709,6 +709,7 @@ Customer.hasMany(WorkOrder, { foreignKey: 'customer_id', as: 'work_orders' });
 WorkOrder.belongsTo(Customer, { foreignKey: 'driver_customer_id', as: 'driver' });
 // Tercero que paga (tipo de orden con cobro a tercero): la OT se factura a su nombre.
 WorkOrder.belongsTo(Customer, { foreignKey: 'bill_to_customer_id', as: 'bill_to', constraints: false });
+WorkOrder.belongsTo(Sale, { foreignKey: 'third_party_sale_id', as: 'third_party_sale', constraints: false });
 
 // WorkOrder ↔ User (técnico)
 WorkOrder.belongsTo(User, { foreignKey: 'technician_id', as: 'technician' });

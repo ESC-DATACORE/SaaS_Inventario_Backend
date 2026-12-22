@@ -1,5 +1,6 @@
 /* eslint-disable indent */
 const axios = require('axios');
+const { frontendBaseUrl } = require('../utils/publicBaseUrl');
 const logger = require('../config/logger');
 const { fmtCoDate } = require('../utils/colombiaTime');
 
@@ -222,7 +223,7 @@ const emailTemplates = {
       <p><strong>Categoría:</strong> ${ticket.category || 'Sin categoría'}</p>
       <p><strong>Prioridad:</strong> ${ticket.priority}</p>
       <p><strong>Creado por:</strong> ${ticket.creator?.first_name} ${ticket.creator?.last_name} (${ticket.tenant?.company_name})</p>
-      <p><a href="${process.env.FRONTEND_URL || 'http://localhost:5173'}/superadmin/support/tickets/${ticket.id}" style="display:inline-block;padding:10px 20px;background:#4f46e5;color:#fff;border-radius:4px;text-decoration:none;">Ver ticket</a></p>
+      <p><a href="${frontendBaseUrl('http://localhost:5173')}/superadmin/support/tickets/${ticket.id}" style="display:inline-block;padding:10px 20px;background:#4f46e5;color:#fff;border-radius:4px;text-decoration:none;">Ver ticket</a></p>
       <hr><p><small>Pitbox — Soporte</small></p>
     `,
     text: `Nuevo ticket: ${ticket.subject} — ${ticket.creator?.first_name} (${ticket.tenant?.company_name})`,
@@ -235,7 +236,7 @@ const emailTemplates = {
       <p>${isFromAgent ? 'Nuestro equipo de soporte ha respondido a tu ticket.' : 'Tu cliente ha enviado un nuevo mensaje en el ticket.'}</p>
       <p><strong>Ticket:</strong> ${ticket.subject}</p>
       <p><strong>Estado:</strong> ${ticket.status}</p>
-      <p><a href="${process.env.FRONTEND_URL || 'http://localhost:5173'}${isFromAgent ? `/support/tickets/${ticket.id}` : `/superadmin/support/tickets/${ticket.id}`}" style="display:inline-block;padding:10px 20px;background:#4f46e5;color:#fff;border-radius:4px;text-decoration:none;">Ver mensaje</a></p>
+      <p><a href="${frontendBaseUrl('http://localhost:5173')}${isFromAgent ? `/support/tickets/${ticket.id}` : `/superadmin/support/tickets/${ticket.id}`}" style="display:inline-block;padding:10px 20px;background:#4f46e5;color:#fff;border-radius:4px;text-decoration:none;">Ver mensaje</a></p>
       <hr><p><small>Pitbox — Soporte</small></p>
     `,
     text: `${isFromAgent ? 'Respuesta de soporte' : 'Nuevo mensaje'} en ticket: ${ticket.subject}`,
@@ -250,7 +251,7 @@ const emailTemplates = {
       <p><strong>Estado anterior:</strong> ${oldStatus}</p>
       <p><strong>Estado actual:</strong> ${newStatus}</p>
       ${newStatus === 'resolved' ? '<p>Si tu problema no está resuelto, puedes reabrir el ticket respondiendo en el hilo.</p>' : ''}
-      <p><a href="${process.env.FRONTEND_URL || 'http://localhost:5173'}/support/tickets/${ticket.id}" style="display:inline-block;padding:10px 20px;background:#4f46e5;color:#fff;border-radius:4px;text-decoration:none;">Ver ticket</a></p>
+      <p><a href="${frontendBaseUrl('http://localhost:5173')}/support/tickets/${ticket.id}" style="display:inline-block;padding:10px 20px;background:#4f46e5;color:#fff;border-radius:4px;text-decoration:none;">Ver ticket</a></p>
       <hr><p><small>Pitbox — Soporte</small></p>
     `,
     text: `Tu ticket "${ticket.subject}" cambió a: ${newStatus}`,

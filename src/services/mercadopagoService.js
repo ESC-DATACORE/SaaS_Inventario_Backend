@@ -1,5 +1,6 @@
 // backend/src/services/mercadopagoService.js
 const axios = require('axios');
+const { frontendBaseUrl } = require('../utils/publicBaseUrl');
 const {
   MercadoPagoTransaction,
   TenantMercadoPagoConfig,
@@ -99,7 +100,7 @@ class MercadoPagoService {
       );
 
       // 6. Preparar URLs
-      const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+      const frontendUrl = frontendBaseUrl('http://localhost:3000');
       const apiUrl = process.env.API_URL || 'http://localhost:5000';
 
       const successUrl =

@@ -361,10 +361,32 @@ async function connectWithToken({
   };
 }
 
+// Portafolio dueño de la WABA, en caché 10 min por empresa y WABA para no
+// llamar a Meta cada vez que se abre Configuración → WhatsApp.
+const businessPortfolioCache = new Map();
+const PORTFOLIO_TTL_MS = 10 * 60 * 1000;
+
+async function getBusinessPortfolio(config) {
+  if (!config?.own_waba_id) return null;
+  const key = `${config.tenant_id}:${config.own_waba_id}`;
+  const hit = businessPortfolioCache.get(key);
+  if (hit && hit.at > Date.now() - PORTFOLIO_TTL_MS) return hit.value;
+  let value = null;
+  try {
+    const token = await resolveAccessToken(config);
+    if (token) value = await metaClient.getWabaOwnerBusiness({ wabaId: config.own_waba_id, accessToken: token });
+  } catch (e) {
+    logger.warn?.(`[WA Cloud] portafolio de la WABA ${config.own_waba_id}: ${e.response?.data?.error?.message || e.message}`);
+  }
+  businessPortfolioCache.set(key, { at: Date.now(), value });
+  return value;
+}
+
 async function getWhatsAppStatus(tenantId) {
   const config = await TenantMetaConfig.findOne({ where: { tenant_id: tenantId } });
   const metaConfig = await metaClient.getConfig();
   const connected = !!(config?.own_phone_number_id && config?.own_access_token && config?.is_active);
+  const businessPortfolio = connected ? await getBusinessPortfolio(config) : null;
   const demoMode = !!config?.wa_demo_mode;
   const expiresAt = config?.own_token_expires_at || null;
   return {
@@ -373,6 +395,7 @@ async function getWhatsAppStatus(tenantId) {
     // En demo se puede usar el inbox aunque Meta no esté vivo
     operational: connected || demoMode,
     own_waba_id: config?.own_waba_id || null,
+    business_portfolio: businessPortfolio,
     own_phone_number_id: config?.own_phone_number_id || null,
     own_display_phone: config?.own_display_phone || (demoMode ? 'Demo Pitbox' : null),
     wa_coexistence: !!config?.wa_coexistence,

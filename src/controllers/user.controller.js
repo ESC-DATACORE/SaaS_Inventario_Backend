@@ -1,4 +1,5 @@
 const User = require('../models/User');
+const { frontendBaseUrl } = require('../utils/publicBaseUrl');
 const { Op } = require('sequelize');
 const { validationResult } = require('express-validator');
 const bcrypt = require('bcryptjs');
@@ -467,7 +468,7 @@ async function notifyLinked(user, tenantId, byUserId) {
   ]);
   const company = tenant?.company_name || 'una empresa';
   const by = [byUser?.first_name, byUser?.last_name].filter(Boolean).join(' ') || byUser?.email || 'un administrador';
-  const url = process.env.FRONTEND_URL || 'http://localhost:5173';
+  const url = frontendBaseUrl('http://localhost:5173');
   const esc = (s) => String(s || '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   await sendEmail({
     to: user.email,

@@ -15,6 +15,7 @@
 //   al INVIMA (data/ophthalmic/tecnovigilancia.js).
 
 const { Op } = require('sequelize');
+const { frontendBaseUrl } = require('../../utils/publicBaseUrl');
 const PDFDocument = require('pdfkit');
 const { sequelize } = require('../../config/database');
 const {
@@ -31,7 +32,7 @@ const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
 const fullName = (p) => (p ? [p.first_name, p.second_name, p.first_last_name, p.second_last_name].filter(Boolean).join(' ') : null);
 const capital = (s) => (s ? s.charAt(0) + s.slice(1).toLowerCase() : s);
 
-const frontendUrl = () => (process.env.FRONTEND_URL || 'https://tu-app.vercel.app').replace(/\/$/, '');
+const frontendUrl = () => frontendBaseUrl('https://tu-app.vercel.app');
 const trackingUrl = (o) => `${frontendUrl()}/gafas/${o.share_token}`;
 
 async function loadOrder(tenantId, id, branchId = null) {

@@ -47,10 +47,12 @@ const getAdvanceAlerts = async (req, res) => {
     if (alert_type) where.alert_type = alert_type;
     if (severity) where.severity = severity;
 
+    // Sede: quien no ve todas solo ve alertas de anticipos recibidos en la suya.
+    const branchId = require('../../utils/branchFilter').resolveBranchFilter(req);
     const { count, rows } = await CustomerAdvanceAlert.findAndCountAll({
       where,
       include: [
-        includeAdvance,
+        branchId ? { ...includeAdvance, required: true, where: { branch_id: branchId } } : includeAdvance,
         includeCustomer,
         { model: User, as: 'resolver', required: false, attributes: ['id', 'first_name', 'last_name', 'email'] },
       ],

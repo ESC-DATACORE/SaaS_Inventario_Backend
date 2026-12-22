@@ -206,6 +206,9 @@ const getPhysicalCounts = async (req, res) => {
     if (warehouse_id) where.warehouse_id = warehouse_id;
     if (location_id) where.location_id = location_id;
     if (search) where.count_number = { [Op.iLike]: `%${search}%` };
+    // Sede (por la bodega del conteo): quien no ve todas, solo la suya. Un
+    // conteo sin bodega (de todo el inventario) solo lo ve quien ve todas.
+    await require('../../utils/branchFilter').scopeWarehouseWhere(req, where);
 
     const { count, rows } = await PhysicalCount.findAndCountAll({
       where,

@@ -2,6 +2,7 @@ const logger = require('../../config/logger');
 const audit = require('../../utils/audit');
 const { InventoryAdjustment, InventoryAdjustmentItem, Product } = require('../../models/inventory');
 const { createMovement } = require('./movements.controller');
+const { getBranchWarehouseIds } = require('../../utils/branchFilter');
 const { Op } = require('sequelize');
 const { sequelize } = require('../../config/database');
 const { markProductsForAlertCheck } = require('../../middleware/autoCheckAlerts.middleware');
@@ -94,6 +95,9 @@ const getAdjustments = async (req, res) => {
         { notes: { [Op.iLike]: `%${search}%` } }
       ];
     }
+
+    // Sede (por la bodega del ajuste): quien no ve todas, solo la suya.
+    await require('../../utils/branchFilter').scopeWarehouseWhere(req, where);
 
     // Obtener ajustes
     const { count, rows } = await InventoryAdjustment.findAndCountAll({
@@ -373,11 +377,20 @@ const createAdjustment = async (req, res) => {
     });
   }
 
-  const { adjustment_type, reason, warehouse_id, adjustment_date, notes, items } = req.body;
+  const { adjustment_type, reason, adjustment_date, notes, items } = req.body;
+  let { warehouse_id } = req.body;
   const tenant_id = req.user.tenant_id;
   const user_id = req.user.id;
 
   try {
+    // Sin bodega (p. ej. el ajuste rápido del listado de productos): la de la
+    // sede activa. Antes quedaba null y la salida se validaba contra la bodega
+    // propia del producto, que en empresas con varias sedes suele ser otra.
+    if (!warehouse_id && req.branch_id) {
+      const [branchWarehouse] = await getBranchWarehouseIds(tenant_id, req.branch_id);
+      if (branchWarehouse) warehouse_id = branchWarehouse;
+    }
+
     const { adjustment_id } = await createAdjustmentCore({
       tenant_id, user_id, adjustment_type, reason, warehouse_id, adjustment_date, notes, items
     });
@@ -913,14 +926,17 @@ const getAdjustmentsStats = async (req, res) => {
 
     const tenant_id = req.user.tenant_id;
 
+    // Sede (por la bodega del ajuste): quien no ve todas, solo la suya.
+    const scope = await require('../../utils/branchFilter').scopeWarehouseWhere(req, {});
+
     // Total de ajustes
     const totalAdjustments = await InventoryAdjustment.count({
-      where: { tenant_id }
+      where: { tenant_id, ...scope }
     });
 
     // Ajustes pendientes (draft)
     const pendingAdjustments = await InventoryAdjustment.count({
-      where: { tenant_id, status: 'draft' }
+      where: { tenant_id, status: 'draft', ...scope }
     });
 
     // Ajustes confirmados este mes
@@ -930,6 +946,7 @@ const getAdjustmentsStats = async (req, res) => {
     const confirmedThisMonth = await InventoryAdjustment.count({
       where: {
         tenant_id,
+        ...scope,
         status: 'confirmed',
         adjustment_date: {
           [Op.gte]: firstDayOfMonth

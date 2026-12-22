@@ -280,6 +280,21 @@ async function getProductItemsByTechnician({ tenant_id, user_id, date_from, date
 
 const addTenantScope = (where, req) => ({ ...where, tenant_id: req.user.tenant_id });
 
+// ── Sede ──────────────────────────────────────────────────────────────────────
+// Quien no ve todas las sedes (gerente y demás roles, o admin con sedes
+// asignadas) solo liquida y consulta a los usuarios asignados a su sede.
+// null = sin restricción (admin que ve todas).
+async function scopedUserIds(req) {
+  const { seesAllBranches } = require('../../utils/branchFilter');
+  if (seesAllBranches(req)) return null;
+  if (!req.branch_id) return [];
+  const { UserBranch } = require('../../models');
+  const rows = await UserBranch.findAll({ where: { branch_id: req.branch_id }, attributes: ['user_id'], raw: true });
+  return [...new Set(rows.map((r) => r.user_id))];
+}
+const inScope = (ids, userId) => ids === null || ids.includes(userId);
+const OUT_OF_SCOPE = { success: false, message: 'Ese usuario no está asignado a tu sede' };
+
 async function generateSettlementNumber(tenant_id, transaction) {
   const year = new Date().getFullYear();
   const last = await CommissionSettlement.findOne({
@@ -432,7 +447,10 @@ const productCommissionReport = async (req, res) => {
     const { user_id, date_from, date_to, commission_percentage, show_settled } = req.query;
     const not_settled = show_settled !== 'true';
 
-    const rows = await getProductItemsByTechnician({ tenant_id, user_id, date_from, date_to, not_settled });
+    const scope = await scopedUserIds(req);
+    if (user_id && !inScope(scope, user_id)) return res.status(403).json(OUT_OF_SCOPE);
+    const rows = (await getProductItemsByTechnician({ tenant_id, user_id, date_from, date_to, not_settled }))
+      .filter((r) => inScope(scope, r.uid));
 
     // ── Agrupar por técnico ───────────────────────────────────
     const byUser = {};
@@ -494,6 +512,7 @@ const preview = async (req, res) => {
     const { technician_id, date_from, date_to } = req.query;
     if (!technician_id)
       return res.status(400).json({ success: false, message: 'El técnico es requerido' });
+    if (!inScope(await scopedUserIds(req), technician_id)) return res.status(403).json(OUT_OF_SCOPE);
 
     // OTs del técnico no liquidadas
     const woWhere = { tenant_id, technician_id, settled_at: null };
@@ -558,6 +577,7 @@ const create = async (req, res) => {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'El técnico es requerido' });
     }
+    if (!inScope(await scopedUserIds(req), technician_id)) { await transaction.rollback(); return res.status(403).json(OUT_OF_SCOPE); }
 
     const technician = await User.findOne({ where: { id: technician_id, tenant_id }, transaction });
     if (!technician) { await transaction.rollback(); return res.status(404).json({ success: false, message: 'Técnico no encontrado' }); }
@@ -733,7 +753,9 @@ const list = async (req, res) => {
     const offset = (page - 1) * limit;
 
     const where = { tenant_id };
-    if (technician_id) where.technician_id = technician_id;
+    const scope = await scopedUserIds(req);
+    if (technician_id) where.technician_id = inScope(scope, technician_id) ? technician_id : null;
+    else if (scope) where.technician_id = { [Op.in]: scope };
     if (date_from || date_to) {
       where.created_at = {};
       if (date_from) where.created_at[Op.gte] = new Date(date_from);
@@ -775,7 +797,7 @@ const getById = async (req, res) => {
         },
       ],
     });
-    if (!settlement) return res.status(404).json({ success: false, message: 'Liquidación no encontrada' });
+    if (!settlement || !inScope(await scopedUserIds(req), settlement.technician_id)) return res.status(404).json({ success: false, message: 'Liquidación no encontrada' });
     res.json({ success: true, data: settlement });
   } catch (error) {
     logger.error('Error obteniendo liquidación:', error);
@@ -791,7 +813,7 @@ const retryPayroll = async (req, res) => {
   try {
     const tenant_id = req.user.tenant_id;
     const settlement = await CommissionSettlement.findOne({ where: { id: req.params.id, tenant_id } });
-    if (!settlement) return res.status(404).json({ success: false, message: 'Liquidación no encontrada' });
+    if (!settlement || !inScope(await scopedUserIds(req), settlement.technician_id)) return res.status(404).json({ success: false, message: 'Liquidación no encontrada' });
     if (settlement.payroll_novedad_id) {
       return res.status(400).json({ success: false, message: 'Esta liquidación ya está cargada a nómina' });
     }
@@ -836,6 +858,8 @@ const getTechnicians = async (req, res) => {
       is_active: true,
     };
     if (role) where.role = role;
+    const scope = await scopedUserIds(req);
+    if (scope) where.id = { [Op.in]: scope };
 
     const users = await User.findAll({
       where,
@@ -856,6 +880,7 @@ const productPreview = async (req, res) => {
     const tenant_id = req.user.tenant_id;
     const { user_id, date_from, date_to, commission_percentage } = req.query;
     if (!user_id) return res.status(400).json({ success: false, message: 'El usuario es requerido' });
+    if (!inScope(await scopedUserIds(req), user_id)) return res.status(403).json(OUT_OF_SCOPE);
 
     const rows = await getProductItemsByTechnician({ tenant_id, user_id, date_from, date_to, not_settled: true });
 
@@ -906,6 +931,7 @@ const createProductSettlement = async (req, res) => {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'Usuario y porcentaje son requeridos' });
     }
+    if (!inScope(await scopedUserIds(req), user_id)) { await transaction.rollback(); return res.status(403).json(OUT_OF_SCOPE); }
 
     const user = await User.findOne({ where: { id: user_id, tenant_id }, transaction });
     if (!user) { await transaction.rollback(); return res.status(404).json({ success: false, message: 'Usuario no encontrado' }); }
@@ -983,7 +1009,9 @@ const listProductSettlements = async (req, res) => {
     const tenant_id = req.user.tenant_id;
     const { page = 1, limit = 20, user_id, date_from, date_to } = req.query;
     const where = { tenant_id };
-    if (user_id) where.user_id = user_id;
+    const scope = await scopedUserIds(req);
+    if (user_id) where.user_id = inScope(scope, user_id) ? user_id : null;
+    else if (scope) where.user_id = { [Op.in]: scope };
     if (date_from || date_to) {
       where.created_at = {};
       if (date_from) where.created_at[Op.gte] = new Date(date_from);
@@ -1014,7 +1042,7 @@ const getProductSettlementById = async (req, res) => {
           include: [{ model: WorkOrder, as: 'work_order', attributes: ['id', 'order_number', 'received_at', 'status'] }] },
       ],
     });
-    if (!s) return res.status(404).json({ success: false, message: 'Liquidación no encontrada' });
+    if (!s || !inScope(await scopedUserIds(req), s.user_id)) return res.status(404).json({ success: false, message: 'Liquidación no encontrada' });
     res.json({ success: true, data: s });
   } catch (error) {
     logger.error('Error obteniendo liquidación de productos:', error);

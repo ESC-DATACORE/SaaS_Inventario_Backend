@@ -22,6 +22,7 @@
 const PDFDocument = require('pdfkit');
 const QRCode = require('qrcode');
 const { groupComboLines, collapseComboLinesForDian } = require('../../utils/comboLines');
+const { vehicleDetailsText } = require('../../utils/saleItemVehicle');
 const { amountInWords } = require('../../utils/numberToWords');
 const { saleBalance } = require('../../utils/saleAmounts');
 const { taxLinesFromItems } = require('../taxService');
@@ -91,7 +92,11 @@ async function loadContext(sale, tenant) {
   const workshopEnabled = modules.includes('workshop');
 
   const workOrder = workshopEnabled
-    ? await safe(() => models.WorkOrder.findOne({ where: { sale_id: sale.id }, attributes: ['order_number'] }))
+    // third_party_sale_id: remisión al tercero de una OT con cobro dividido.
+    ? await safe(() => models.WorkOrder.findOne({
+      where: { [require('sequelize').Op.or]: [{ sale_id: sale.id }, { third_party_sale_id: sale.id }] },
+      attributes: ['order_number'],
+    }))
     : null;
 
   const serviceVehicle = sale.vehicle_plate
@@ -165,6 +170,11 @@ async function generatePremiumSalePDFBuffer(sale, tenant, { downloadImage, drawD
     doc.font('Helvetica-Bold').fontSize(6.8).fillColor(C.muted).text(String(text).toUpperCase(), x, yy, { characterSpacing: 0.4, ...opts });
   const newPage = () => { doc.addPage(); y = 54; };
   const ensure = (h) => { if (y + h > BOTTOM) { newPage(); return true; } return false; };
+  // Validación fiscal (QR + CUFE): puede ocupar hasta el pie de página. En
+  // documentos de varias hojas la última lleva el CUFE en el pie (PAGE_H - 50).
+  const FISCAL_QR_MIN = 80;
+  const FISCAL_MIN_H = 92; // alto mínimo del recuadro del CUFE
+  const fiscalLimit = () => PAGE_H - (doc.bufferedPageRange().count > 1 ? 56 : 46);
   const section = (title, needed = 40) => {
     ensure(needed + 22);
     label(title, M, y);
@@ -373,11 +383,16 @@ async function generatePremiumSalePDFBuffer(sale, tenant, { downloadImage, drawD
     // Factura que agrupa remisiones: cada línea dice de qué remisión/OT/placa viene.
     const origin = sale.is_consolidated_invoice && item.notes ? item.notes : null;
     const sub = [tag, disc ? `Desc. ${disc}%` : null, origin].filter(Boolean).join('  ·  ');
+    // Moto/vehículo vendido en la línea: marca, línea, modelo, chasis, motor,
+    // color y cilindraje como parte del detalle del producto.
+    const vehText = vehicleDetailsText(item.vehicle_details, '  ·  ');
+    doc.font('Helvetica').fontSize(7.6);
+    const vehH = vehText ? doc.heightOfString(vehText, { width: descW }) + 2 : 0;
     doc.font('Helvetica').fontSize(7);
     const subH = doc.heightOfString(sub, { width: descW });
     doc.font('Helvetica-Bold').fontSize(9.2);
     const nameH = doc.heightOfString(name, { width: descW });
-    const rowH = Math.max(30, nameH + 14 + subH);
+    const rowH = Math.max(30, nameH + 14 + vehH + subH);
     if (ensure(rowH)) drawHead();
 
     lineNo += 1;
@@ -394,7 +409,8 @@ async function generatePremiumSalePDFBuffer(sale, tenant, { downloadImage, drawD
         .text(`UNSPSC ${unspsc}`, COL.code[0] + 4, ty + 11, { width: COL.code[1] - 6, height: 9, ellipsis: true });
     }
     doc.font('Helvetica-Bold').fontSize(9.2).fillColor(C.ink).text(`${component ? '– ' : ''}${name}`, descX, ty, { width: descW });
-    doc.font('Helvetica').fontSize(7).fillColor(C.muted).text(sub, descX, ty + nameH + 2, { width: descW });
+    if (vehText) doc.font('Helvetica').fontSize(7.6).fillColor(C.slate).text(vehText, descX, ty + nameH + 2, { width: descW });
+    doc.font('Helvetica').fontSize(7).fillColor(C.muted).text(sub, descX, ty + nameH + 2 + vehH, { width: descW });
     doc.font('Helvetica').fontSize(9).fillColor(C.slate)
       .text(qty.toLocaleString('es-CO', { maximumFractionDigits: 2 }), COL.qty[0], ty, { width: COL.qty[1], align: 'center' })
       .text(COP(unit), COL.price[0], ty, { width: COL.price[1] - 4, align: 'right' });
@@ -474,6 +490,11 @@ async function generatePremiumSalePDFBuffer(sale, tenant, { downloadImage, drawD
   // eran una tabla a todo el ancho debajo de los totales y solían caer solos
   // en la página 2). Con más pagos se usa la tabla completa, más abajo.
   const payments = sale.payment_history || [];
+  const noteLines = [
+    sale.notes?.trim(),
+    ctx.workOrder && !String(sale.notes || '').includes(ctx.workOrder.order_number) ? `Generada desde la orden de trabajo ${ctx.workOrder.order_number}.` : null,
+    isInvoice && sale.remision_number ? `Factura de la remisión ${sale.remision_number}.` : null,
+  ].filter(Boolean).join('\n');
   const compactPayments = payments.length > 0 && payments.length <= 4;
   // Referencias que pone el sistema solo: no aportan nada en el documento.
   const AUTO_REFS = /^(pago registrado al confirmar la venta|pago recibido)\.?$/i;
@@ -501,7 +522,16 @@ async function generatePremiumSalePDFBuffer(sale, tenant, { downloadImage, drawD
     return h;
   };
   const rightH = totals.length * 17 + 52 + (retentions.length ? retentions.length * 17 + 24 : 0) + (n(sale.paid_amount) > 0 ? 22 : 0) + (balance > 0.5 && n(sale.paid_amount) > 0 ? 18 : 0);
-  ensure(Math.min(Math.max(measureLeft(), rightH), BOTTOM - 54));
+  // Totales + nota + validación fiscal van juntos: si el QR no cabe al final
+  // de la hoja, no se pasa solo a una hoja nueva; se lleva también los totales.
+  const blockH = Math.max(measureLeft(), rightH) + 20;
+  let tailH = 0;
+  if (!(payments.length && !compactPayments) && !(sale.diagnosis_marks || []).length) {
+    if (noteLines) { doc.font('Helvetica').fontSize(8.8); tailH += 21 + doc.heightOfString(noteLines, { width: W - 10 }) + 18; }
+    if (isInvoice) tailH += sale.dian_status === 'accepted' && sale.cufe ? 21 + FISCAL_MIN_H + 4 : 21 + 46;
+  }
+  if (tailH && y + blockH + tailH > fiscalLimit() && 54 + blockH + tailH <= fiscalLimit()) newPage();
+  else ensure(Math.min(blockH - 20, BOTTOM - 54));
   const blockTop = y;
 
   let ly = blockTop;
@@ -600,11 +630,6 @@ async function generatePremiumSalePDFBuffer(sale, tenant, { downloadImage, drawD
   }
 
   /* ═══ 6. NOTA ════════════════════════════════════════════════════ */
-  const noteLines = [
-    sale.notes?.trim(),
-    ctx.workOrder && !String(sale.notes || '').includes(ctx.workOrder.order_number) ? `Generada desde la orden de trabajo ${ctx.workOrder.order_number}.` : null,
-    isInvoice && sale.remision_number ? `Factura de la remisión ${sale.remision_number}.` : null,
-  ].filter(Boolean).join('\n');
   if (noteLines) {
     doc.font('Helvetica').fontSize(8.8);
     section('Nota', doc.heightOfString(noteLines, { width: W - 10 }));
@@ -621,9 +646,21 @@ async function generatePremiumSalePDFBuffer(sale, tenant, { downloadImage, drawD
   /* ═══ 8. VALIDACIÓN FISCAL (factura) ═════════════════════════════ */
   if (isInvoice) {
     const accepted = sale.dian_status === 'accepted' && sale.cufe;
-    section('Validación fiscal', accepted ? 112 : 46);
+    // El bloque puede bajar hasta el pie de página (no hasta BOTTOM) y el QR
+    // se achica hasta FISCAL_QR_MIN antes de mandar la sección a otra hoja.
+    let QR = 104;
+    let BH = QR;
     if (accepted) {
-      const QR = 104;
+      QR = Math.min(104, fiscalLimit() - y - 21 - 4);
+      if (QR < FISCAL_QR_MIN) { newPage(); QR = 104; }
+      BH = Math.max(QR, FISCAL_MIN_H);
+    } else if (y + 21 + 46 > fiscalLimit()) newPage();
+    doc.page.margins.bottom = 0; // texto cerca del pie: que pdfkit no abra otra hoja
+    label('Validación fiscal', M, y);
+    y += 11;
+    hr(y);
+    y += 10;
+    if (accepted) {
       try {
         const qr = await QRCode.toDataURL(buildDianQrContent(sale, tenant), { margin: 0, width: QR * 4 });
         doc.image(Buffer.from(qr.split(',')[1], 'base64'), M, y, { fit: [QR, QR] });
@@ -632,15 +669,15 @@ async function generatePremiumSalePDFBuffer(sale, tenant, { downloadImage, drawD
       }
       const BX = M + QR + 20;
       const BW = W - QR - 20;
-      doc.rect(BX, y, BW, QR).fillAndStroke(C.soft, C.line);
-      doc.rect(BX, y, 3, QR).fill(brand);
+      doc.rect(BX, y, BW, BH).fillAndStroke(C.soft, C.line);
+      doc.rect(BX, y, 3, BH).fill(brand);
       label(require('../dian/dianSimulation').isSimulatedDocument(sale) ? 'Simulación — no enviado a la DIAN' : 'Documento validado por la DIAN', BX + 18, y + 14);
       doc.font('Helvetica-Bold').fontSize(11.5).fillColor(C.ink).text('FACTURA ELECTRÓNICA DE VENTA', BX + 18, y + 28, { width: BW - 36 });
       doc.font('Helvetica').fontSize(8.2).fillColor(C.muted)
         .text(`Fecha de validación · ${day(sale.dian_accepted_at || sale.sale_date)}`, BX + 18, y + 47, { width: BW - 36 });
       label('CUFE', BX + 18, y + 63);
       doc.font('Helvetica').fontSize(6.6).fillColor(C.muted).text(sale.cufe, BX + 18, y + 74, { width: BW - 36 });
-      y += QR + 10;
+      y += BH + 10;
     } else {
       doc.rect(M, y, W, 36).fillAndStroke(C.soft, C.line);
       const pending = { pending: 'Pendiente de envío a la DIAN', sending: 'En validación por la DIAN', rejected: 'Rechazada por la DIAN', error: 'Error en el envío a la DIAN' }[sale.dian_status] || 'Sin validación DIAN';

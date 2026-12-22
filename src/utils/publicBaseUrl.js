@@ -30,4 +30,16 @@ function backendBaseUrl(req) {
   return `http://localhost:${process.env.PORT || 5001}`;
 }
 
-module.exports = { normalizeBaseUrl, backendBaseUrl };
+/**
+ * FRONTEND_URL normalizada para enlaces que abre el cliente (QR del
+ * desprendible, /ot/:token, portal, peritaje…). En producción FRONTEND_URL
+ * puede traer varios orígenes separados por coma (también sirve para CORS):
+ * pegarla tal cual dejaba "https://app,https://otro/ot/x" y el lector de QR
+ * solo tomaba el primer dominio → abría la raíz (landing). Se toma el primero,
+ * con protocolo y sin "/" final.
+ */
+function frontendBaseUrl(fallback = 'http://localhost:5173') {
+  return normalizeBaseUrl(process.env.FRONTEND_URL) || fallback;
+}
+
+module.exports = { normalizeBaseUrl, backendBaseUrl, frontendBaseUrl };

@@ -372,6 +372,34 @@ async function uploadWhatsAppMediaBinary({
 }
 
 /**
+ * Portafolio comercial dueño de la cuenta de WhatsApp (WABA) que conectó la
+ * empresa: se muestra en Configuración → WhatsApp. El nombre y el estado de
+ * verificación del portafolio se leen con el permiso business_management.
+ * Devuelve { id, name, verification_status } o null.
+ */
+async function getWabaOwnerBusiness({ wabaId, accessToken }) {
+  const headers = { Authorization: `Bearer ${accessToken}` };
+  const { data: waba } = await axios.get(`${GRAPH_BASE_URL}/${wabaId}`, {
+    params: { fields: 'owner_business_info' },
+    headers,
+    timeout: 10000,
+  });
+  const owner = waba?.owner_business_info;
+  if (!owner?.id) return null;
+  try {
+    const { data: biz } = await axios.get(`${GRAPH_BASE_URL}/${owner.id}`, {
+      params: { fields: 'id,name,verification_status' },
+      headers,
+      timeout: 10000,
+    });
+    return { id: biz.id, name: biz.name || owner.name || null, verification_status: biz.verification_status || null };
+  } catch {
+    // Token sin business_management: queda lo que trae la WABA.
+    return { id: owner.id, name: owner.name || null, verification_status: null };
+  }
+}
+
+/**
  * Envía media (image|audio|video|document) por Cloud API.
  */
 async function sendWhatsAppMedia({
@@ -557,6 +585,7 @@ module.exports = {
   sendWhatsAppText,
   uploadWhatsAppMediaBinary,
   sendWhatsAppMedia,
+  getWabaOwnerBusiness,
   listWabaMessageTemplates,
   requestCoexistenceSync,
   subscribeAppToWaba,

@@ -1,5 +1,6 @@
 // backend/src/controllers/workshop/workOrders.controller.js
 const logger = require('../../config/logger');
+const { frontendBaseUrl } = require('../../utils/publicBaseUrl');
 const { sequelize } = require('../../config/database');
 const {
   WorkOrder, WorkOrderItem, WorkOrderQuoteRequest, Vehicle, Customer, User,
@@ -9,7 +10,7 @@ const {
 } = require('../../models');
 const { Op } = require('sequelize');
 const audit = require('../../utils/audit');
-const { billingCustomerId, billingCustomer } = require('../../services/workshop/workOrderBilling');
+const { billingCustomerId, billingCustomer, splitItemsByPayer, ownCustomer, ownCustomerId } = require('../../services/workshop/workOrderBilling');
 const { plateConditions } = require('../../utils/searchText');
 const { createMovement } = require('../inventory/movements.controller');
 const { nextMovementNumber } = require('../../services/inventory/movementNumber.service');
@@ -342,6 +343,7 @@ const getById = async (req, res) => {
         { model: WorkOrderType, as: 'order_type', required: false },
         { model: User,     as: 'seller',     attributes: ['id', 'first_name', 'last_name'], required: false },
         { model: Sale,     as: 'sale',       attributes: ['id', 'sale_number', 'status', 'total_amount'] },
+        { model: Sale,     as: 'third_party_sale', attributes: ['id', 'sale_number', 'status', 'total_amount', 'customer_name'], required: false },
         {
           model: WorkOrderItem, as: 'items',
           include: [
@@ -1142,6 +1144,38 @@ const setBillTo = async (req, res) => {
   }
 };
 
+// PATCH /work-orders/:id/items/:itemId/paid-by { paid_by: 'customer' | 'third_party' | null }
+// Cobro dividido: quién paga esta línea cuando la OT tiene tercero. null =
+// lo que diga el tipo de orden. Igual que el tercero, se puede cambiar hasta
+// que la OT tenga documento (también en "listo").
+const setItemPayer = async (req, res) => {
+  try {
+    const tenant_id = req.user.tenant_id;
+    const order = await WorkOrder.findOne({ where: { id: req.params.id, tenant_id } });
+    if (!order) return res.status(404).json({ success: false, message: 'Orden no encontrada' });
+    if (order.sale_id) return res.status(400).json({ success: false, message: 'La OT ya tiene documento generado: ya no se puede cambiar quién paga la línea' });
+    if (order.status === 'cancelado') return res.status(400).json({ success: false, message: 'La OT está cancelada' });
+    const wanted = req.body?.paid_by ?? null;
+    if (wanted !== null && !['customer', 'third_party'].includes(wanted)) {
+      return res.status(400).json({ success: false, message: 'paid_by debe ser "customer", "third_party" o null' });
+    }
+    const item = await WorkOrderItem.findOne({ where: { id: req.params.itemId, work_order_id: order.id, tenant_id } });
+    if (!item) return res.status(404).json({ success: false, message: 'Ítem no encontrado' });
+    const previous = item.paid_by || null;
+    await item.update({ paid_by: wanted });
+    if (previous !== wanted) {
+      setImmediate(() => audit({
+        tenant_id, user_id: req.user.id, action: 'WORK_ORDER_ITEM_PAYER_CHANGED', entity: 'work_order', entity_id: order.id,
+        changes: { item_id: item.id, product_name: item.product_name, paid_by: { from: previous, to: wanted } }, req,
+      }));
+    }
+    res.json({ success: true, data: { id: item.id, paid_by: item.paid_by } });
+  } catch (error) {
+    logger.error('Error cambiando quién paga la línea de la OT:', error);
+    res.status(500).json({ success: false, message: 'Error al cambiar quién paga la línea' });
+  }
+};
+
 // ── CHANGE STATUS ─────────────────────────────────────────────────────────────
 
 const changeStatus = async (req, res) => {
@@ -1367,6 +1401,20 @@ const revertStatus = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Esta OT no está bloqueada — no hay nada que reversar' });
     }
 
+    // Cobro dividido: la remisión al tercero también se anula. Si ya entró en
+    // una factura agrupada, primero hay que anular esa factura.
+    const thirdPartySale = order.third_party_sale_id
+      ? await Sale.findOne({ where: { id: order.third_party_sale_id, tenant_id } })
+      : null;
+    const thirdPartySaleActive = thirdPartySale && !['cancelled', 'voided'].includes(thirdPartySale.status);
+    if (thirdPartySaleActive && thirdPartySale.invoiced_in_sale_id) {
+      const invoice = await Sale.findOne({ where: { id: thirdPartySale.invoiced_in_sale_id, tenant_id }, attributes: ['sale_number'] });
+      return res.status(400).json({
+        success: false,
+        message: `La remisión al tercero ${thirdPartySale.sale_number} ya se facturó${invoice ? ` en ${invoice.sale_number}` : ''}: anula esa factura antes de reversar la OT.`,
+      });
+    }
+
     // Fase 0 (corrección de doble descuento, H2): repuestos que la propia OT
     // ya descontó al agregarse (inventory_movement_id todavía apuntando a su
     // movimiento de salida de work_order). Con generateSale ya corregido para
@@ -1503,6 +1551,50 @@ const revertStatus = async (req, res) => {
       }
     }
 
+    // Cobro dividido: anular la remisión al tercero (siempre remisión, sin
+    // abonos). Mismo tratamiento de inventario que la anulación directa de arriba.
+    if (thirdPartySaleActive) {
+      const transaction = await sequelize.transaction();
+      try {
+        const items = await SaleItem.findAll({ where: { sale_id: thirdPartySale.id, tenant_id }, transaction });
+        for (const item of items) {
+          if (!item.product_id || retainedProductIds.includes(item.product_id)) continue;
+          const product = await Product.findOne({ where: { id: item.product_id, tenant_id }, transaction });
+          if (!product || !product.track_inventory) continue;
+          await createMovement({
+            tenant_id,
+            movement_type: 'entrada',
+            movement_reason: 'sale_reversal',
+            reference_type: 'sale',
+            reference_id: thirdPartySale.id,
+            product_id: item.product_id,
+            warehouse_id: thirdPartySale.warehouse_id || null,
+            quantity: item.quantity,
+            unit_cost: resolveUnitCost(item, product),
+            user_id: req.user.id,
+            notes: `Reversión de OT ${order.order_number} por administrador — ${reason}`,
+          }, transaction);
+        }
+        await thirdPartySale.update({
+          status: 'cancelled',
+          internal_notes: `Anulada por reversión de OT ${order.order_number} — ${reason}`,
+        }, { transaction });
+        await transaction.commit();
+      } catch (err) {
+        await transaction.rollback();
+        throw err;
+      }
+      setImmediate(async () => {
+        try {
+          const { reverseSourceEntries } = require('../../services/accounting/autoEntries.service');
+          await reverseSourceEntries('sale', thirdPartySale.id, tenant_id, req.user.id, `OT ${order.order_number} reversada por administrador — ${reason}`);
+        } catch (err) {
+          logger.warn(`[accounting] Error revirtiendo asiento de la remisión al tercero ${thirdPartySale.id} (reversión de OT ${order.id}): ${err.message}`);
+        }
+      });
+      documentVoidInfo = { ...(documentVoidInfo || {}), third_party_sale_number: thirdPartySale.sale_number };
+    }
+
     // Cerrada sin factura (tipo de orden que no factura): se reversa el asiento
     // del costo de los repuestos; los repuestos siguen en la OT.
     if (!order.sale_id && isClosed(order.status)) {
@@ -1522,6 +1614,7 @@ const revertStatus = async (req, res) => {
     await order.update({
       status: target_status,
       sale_id: null,
+      third_party_sale_id: null,
       delivered_at: null,
       internal_notes: [order.internal_notes, auditLine].filter(Boolean).join('\n'),
     });
@@ -2781,7 +2874,7 @@ const sendQuoteRequest = async (req, res) => {
 
     const customer = await Customer.findOne({ where: { id: order.customer_id }, transaction });
 
-    const frontendUrl = process.env.FRONTEND_URL || 'https://tu-app.vercel.app';
+    const frontendUrl = frontendBaseUrl('https://tu-app.vercel.app');
     const shareUrl = `${frontendUrl}/ot/${token}`;
     const itemsSummary = presentComboLines(pendingItems, i => ({ product_name: i.product_name, quantity: i.quantity, total: i.total }))
       .map(i => `• ${i.product_name} (${i.quantity} x ${i.total})`).join('\n');
@@ -2843,7 +2936,7 @@ const resendQuoteRequest = async (req, res) => {
 
     const customer = await Customer.findOne({ where: { id: order.customer_id } });
 
-    const frontendUrl = process.env.FRONTEND_URL || 'https://tu-app.vercel.app';
+    const frontendUrl = frontendBaseUrl('https://tu-app.vercel.app');
     const shareUrl = `${frontendUrl}/ot/${token}`;
     const itemsSummary = presentComboLines(items, i => ({ product_name: i.product_name, quantity: i.quantity, total: i.total }))
       .map(i => `• ${i.product_name} (${i.quantity} x ${i.total})`).join('\n');
@@ -3305,8 +3398,9 @@ async function generateSaleCore(req) {
 
     if (!order) { await transaction.rollback(); return reply(404, { success: false, message: 'Orden no encontrada' }); }
     if (order.sale_id) { await transaction.rollback(); return reply(400, { success: false, message: 'Esta OT ya tiene un documento generado' }); }
+    let orderType = null;
     if (order.order_type_id) {
-      const orderType = await WorkOrderType.findOne({ where: { id: order.order_type_id, tenant_id }, transaction });
+      orderType = await WorkOrderType.findOne({ where: { id: order.order_type_id, tenant_id }, transaction });
       if (orderType && !orderType.generates_invoice) {
         await transaction.rollback();
         return reply(400, { success: false, code: 'ORDER_TYPE_NO_INVOICE', message: `Las OT de tipo "${orderType.name}" no generan factura: ciérrala con "Cerrar sin factura".` });
@@ -3352,6 +3446,21 @@ async function generateSaleCore(req) {
       return reply(400, { success: false, message: 'La OT no tiene ítems aprobados para facturar' });
     }
 
+    // Cobro dividido: en una OT con tercero cada línea la paga el tercero o el
+    // cliente (regla del tipo + ajuste por línea, ver workOrderBilling.js).
+    //  - Todo del tercero: un documento a su nombre (como siempre).
+    //  - Todo del cliente: un documento a nombre del cliente (conductor o propietario).
+    //  - Mezclado: el documento "principal" (sale_id, con la ventana de cobro,
+    //    factura o remisión) es el del cliente, y las líneas del tercero salen
+    //    en una remisión a crédito a su nombre (third_party_sale_id) que se
+    //    agrupa después en la factura mensual.
+    const { thirdParty: thirdPartyItems, customer: customerItems } = splitItemsByPayer(billableItems, order, orderType);
+    const allThirdParty = !!order.bill_to_customer_id && customerItems.length === 0;
+    const splitBilling = !!order.bill_to_customer_id && thirdPartyItems.length > 0 && customerItems.length > 0;
+    const mainItems = allThirdParty ? billableItems : customerItems;
+    const mainCustomer = allThirdParty ? billingCustomer(order) : ownCustomer(order);
+    const mainCustomerId = allThirdParty ? billingCustomerId(order) : ownCustomerId(order);
+
     // Tipo de documento: factura o remisión (el frontend pregunta al usuario)
     const { document_type = 'remision' } = req.body;
     if (!['factura', 'remision'].includes(document_type)) {
@@ -3369,8 +3478,8 @@ async function generateSaleCore(req) {
     if (document_type === 'factura') {
       const { checkReadiness } = require('../../services/dian/customerDianReadiness');
       const { ready, missing } = checkReadiness({
-        customer_city_code: billingCustomer(order)?.city_code,
-        customer_document_type: billingCustomer(order)?.document_type,
+        customer_city_code: mainCustomer?.city_code,
+        customer_document_type: mainCustomer?.document_type,
       });
       if (!ready) {
         await transaction.rollback();
@@ -3378,7 +3487,7 @@ async function generateSaleCore(req) {
           success: false,
           code: 'DIAN_CUSTOMER_INCOMPLETE',
           message: `No se puede facturar: falta ${missing.map(m => m.label).join(', ')} en la ficha del cliente. Complétala e intenta de nuevo.`,
-          customerId: billingCustomerId(order),
+          customerId: mainCustomerId,
           missingFields: missing.map(m => m.key),
         });
       }
@@ -3422,20 +3531,30 @@ async function generateSaleCore(req) {
       sale_number = await generateSaleNumber(tenant_id, 'remision', transaction);
     }
 
-    const customer     = billingCustomer(order); // conductor, si la OT tiene uno distinto al propietario
+    const customer     = mainCustomer; // conductor si lo hay; el tercero si paga todo
     const customerName = customer
       ? (customer.business_name || `${customer.first_name} ${customer.last_name}`)
       : 'Cliente General';
 
-    // Recalculado desde billableItems (no desde order.total_amount) para que el
-    // documento generado sea consistente con los ítems que realmente copia.
-    let { subtotal: saleSubtotal, tax_amount: saleTaxAmount } = calcTotals(billableItems);
-    const saleDiscount = parseFloat(order.discount_amount) || 0;
+    // Recalculado desde los ítems del documento (no desde order.total_amount)
+    // para que sea consistente con los ítems que realmente copia.
+    let { subtotal: saleSubtotal, tax_amount: saleTaxAmount } = calcTotals(mainItems);
+    // Descuento general de la OT: en un cobro dividido se reparte entre los
+    // dos documentos en proporción a su valor.
+    const orderDiscount = parseFloat(order.discount_amount) || 0;
+    const thirdPartyTotals = splitBilling ? calcTotals(thirdPartyItems) : null;
+    let thirdPartyDiscount = 0;
+    if (splitBilling && orderDiscount > 0) {
+      const mainGross = saleSubtotal + saleTaxAmount;
+      const tpGross = thirdPartyTotals.subtotal + thirdPartyTotals.tax_amount;
+      thirdPartyDiscount = mainGross + tpGross > 0 ? woPayments.round2(orderDiscount * tpGross / (mainGross + tpGross)) : 0;
+    }
+    const saleDiscount = woPayments.round2(orderDiscount - thirdPartyDiscount);
 
     // Líneas del documento (copia de los ítems facturables de la OT). En una
     // factura AIU quedan como costo directo sin IVA y A, I, U + IVA sobre la
     // Utilidad se calculan aparte -- ver services/sales/aiu.service.js.
-    const saleLines = billableItems.map((item) => ({
+    const toSaleLines = (items) => items.map((item) => ({
       item,
       // Tipo de venta (bienes / servicios): las retenciones estimadas tienen
       // base mínima y tarifa distintas para cada uno.
@@ -3445,7 +3564,8 @@ async function generateSaleCore(req) {
       subtotal: item.subtotal,
       total: item.total,
     }));
-    const tenantTaxConfig = (await Tenant.findByPk(tenant_id, { attributes: ['tax_config'], transaction }))?.tax_config || {};
+    const saleLines = toSaleLines(mainItems);
+    const tenantTaxConfig =(await Tenant.findByPk(tenant_id, { attributes: ['tax_config'], transaction }))?.tax_config || {};
     const aiuService = require('../../services/sales/aiu.service');
     let aiu = null;
     let aiuResult = null;
@@ -3505,7 +3625,7 @@ async function generateSaleCore(req) {
       }
       const excess = woPayments.round2(available - inSale);
       if (excess <= 0) return p;
-      if (!billingCustomerId(order)) {
+      if (!mainCustomerId) {
         logger.warn(`[workOrders] OT ${order.order_number}: abono ${p.payment_id} excede lo facturado en ${excess} y la OT no tiene cliente para dejarlo como anticipo`);
         return p;
       }
@@ -3565,26 +3685,29 @@ async function generateSaleCore(req) {
     const salePaid = woPayments.round2(woPaid + checkoutPayments.reduce((sum, p) => sum + p.amount, 0));
     const woMethods = [...new Set([...transferredPayments, ...checkoutPayments].map((p) => p.method).filter(Boolean))];
 
-    const sale = await Sale.create({
-      tenant_id,
-      branch_id: saleBranchId || null,
-      sale_number,
-      document_type,
-      // El vendedor de la factura es el de la OT (comisión por facturación).
-      seller_id: order.seller_id || order.created_by || req.user.id,
-      customer_id:      billingCustomerId(order),
-      customer_name:    customerName,
-      customer_phone:   customer?.phone  || null,
-      customer_email:   customer?.email  || null,
-      customer_tax_id:  customer?.tax_id || null,
-      customer_address: customer?.address || null,
+    // Campos que comparten el documento principal y, en un cobro dividido, la
+    // remisión al tercero.
+    const personLabel = (c) => (c ? (c.business_name || [c.first_name, c.last_name].filter(Boolean).join(' ')) : null);
+    const docCustomerFields = (c, id, name) => ({
+      customer_id:      id,
+      customer_name:    name,
+      customer_phone:   c?.phone  || null,
+      customer_email:   c?.email  || null,
+      customer_tax_id:  c?.tax_id || null,
+      customer_address: c?.address || null,
       // Antes ausentes -- sin esto, una factura generada desde el cierre de
       // una OT siempre caía al fallback hardcodeado de Bogotá/Cundinamarca
       // en dianKitAdapter, sin importar los datos reales del cliente.
-      customer_city_code:        customer?.city_code || null,
-      customer_city_name:        customer?.city || null,
-      customer_department_name:  customer?.state || null,
-      customer_document_type:    customer?.document_type || null,
+      customer_city_code:        c?.city_code || null,
+      customer_city_name:        c?.city || null,
+      customer_department_name:  c?.state || null,
+      customer_document_type:    c?.document_type || null,
+    });
+    const docCommonFields = {
+      tenant_id,
+      branch_id: saleBranchId || null,
+      // El vendedor de la factura es el de la OT (comisión por facturación).
+      seller_id: order.seller_id || order.created_by || req.user.id,
       vehicle_plate:    order.vehicle?.plate || null,
       vehicle_brand:    order.vehicle?.brand || null,
       vehicle_model:    order.vehicle?.model || null,
@@ -3596,11 +3719,35 @@ async function generateSaleCore(req) {
         ? [order.technician.first_name, order.technician.last_name].filter(Boolean).join(' ')
         : null,
       warehouse_id:     order.warehouse_id,
+      status:           'pending',
+      created_by:       req.user.id,
+    };
+    const retentionFields = (r) => ({
+      retefuente_rate:   r.retefuente.rate,
+      retefuente_amount: r.retefuente.amount,
+      reteiva_rate:      r.reteiva.rate,
+      reteiva_amount:    r.reteiva.amount,
+      reteica_rate:      r.reteica.rate,
+      reteica_amount:    r.reteica.amount,
+      total_retentions:  r.total,
+    });
+    // Cobro a un tercero (garantía de ensambladora): quién trajo el vehículo y el reclamo.
+    const thirdPartyNotes = order.bill_to_customer_id ? [
+      `Vehículo de ${personLabel(order.customer) || 'cliente'}`,
+      order.driver_customer_id && order.driver ? `Lo trae ${personLabel(order.driver)}` : null,
+      order.warranty_claim_number ? `Reclamación N° ${order.warranty_claim_number}` : null,
+    ] : [];
+    const workPerformedNote = order.work_performed ? '. ' + order.work_performed : '';
+
+    const sale = await Sale.create({
+      ...docCommonFields,
+      sale_number,
+      document_type,
+      ...docCustomerFields(customer, mainCustomerId, customerName),
       subtotal:         saleSubtotal,
       tax_amount:       saleTaxAmount,
-      discount_amount:  order.discount_amount || 0,
+      discount_amount:  saleDiscount,
       total_amount:     saleTotalAmount,
-      status:           'pending',
       paid_amount:      salePaid,
       payment_status:   salePaid <= 0 ? 'pending' : (salePaid >= saleTotalAmount - 0.01 ? 'paid' : 'partial'),
       payment_method:   woMethods.length === 1 ? woMethods[0] : (woMethods.length > 1 ? 'mixed' : null),
@@ -3615,21 +3762,13 @@ async function generateSaleCore(req) {
       }),
       payment_history:  [...transferredPayments, ...checkoutPayments],
       dian_status:      document_type === 'factura' ? 'pending' : 'not_applicable',
+      // En el cobro dividido el documento del cliente no lleva los datos del
+      // reclamo; se le agrega abajo el número de la remisión al tercero.
       notes: [
         `Generada desde OT ${order.order_number}`,
-        // Cobro a un tercero (garantía de ensambladora): quién trajo el vehículo y el reclamo.
-        order.bill_to_customer_id ? `Vehículo de ${[order.customer?.business_name || [order.customer?.first_name, order.customer?.last_name].filter(Boolean).join(' ')].filter(Boolean).join('') || 'cliente'}` : null,
-        order.bill_to_customer_id && order.driver_customer_id && order.driver ? `Lo trae ${order.driver.business_name || [order.driver.first_name, order.driver.last_name].filter(Boolean).join(' ')}` : null,
-        order.warranty_claim_number ? `Reclamación N° ${order.warranty_claim_number}` : null,
-      ].filter(Boolean).join(' · ') + (order.work_performed ? '. ' + order.work_performed : ''),
-      created_by: req.user.id,
-      retefuente_rate:   retentions.retefuente.rate,
-      retefuente_amount: retentions.retefuente.amount,
-      reteiva_rate:      retentions.reteiva.rate,
-      reteiva_amount:    retentions.reteiva.amount,
-      reteica_rate:      retentions.reteica.rate,
-      reteica_amount:    retentions.reteica.amount,
-      total_retentions:  retentions.total,
+        ...(allThirdParty ? thirdPartyNotes : []),
+      ].filter(Boolean).join(' · ') + workPerformedNote,
+      ...retentionFields(retentions),
       tax_breakdown,
       ...(aiuResult ? aiuResult.fields : {}),
     }, { transaction });
@@ -3661,108 +3800,163 @@ async function generateSaleCore(req) {
       await sale.update({ payment_history: [...transferredPayments, ...checkoutPayments.map((p) => ({ ...p }))] }, { transaction });
     }
 
-    // Ítems de la venta + movimientos de inventario (solo los aprobados/facturables)
-    for (const line of saleLines) {
-      const { item } = line;
-      // Obtener costo actual del producto si es un producto con inventario
-      let unit_cost = 0;
-      let product = null;
-      if (item.product_id) {
-        product = await Product.findOne({ where: { id: item.product_id, tenant_id }, transaction });
-        unit_cost = product?.average_cost || 0;
-      }
-
-      // Fase 0 (corrección de doble descuento, H2): si el ítem ya tiene
-      // inventory_movement_id, addItem() ya descontó el stock cuando el
-      // repuesto se agregó a la OT (ver applyItemStockMovement) -- crear otro
-      // movimiento de salida acá lo descontaría por segunda vez, y si la OT
-      // consumió las últimas unidades esto hacía fallar la remisión con
-      // "Stock insuficiente" contra un current_stock que ya había bajado de
-      // más. Se reutiliza el costo del movimiento original para que el costo
-      // de venta del SaleItem coincida con el que ya quedó en el kardex.
-      let originalMovement = null;
-      if (item.inventory_movement_id) {
-        originalMovement = await InventoryMovement.findOne({
-          where: { id: item.inventory_movement_id, tenant_id },
-          transaction,
-        });
-        if (originalMovement) unit_cost = parseFloat(originalMovement.unit_cost) || unit_cost;
-      }
-
-      // WorkOrderItem.item_type usa su propio vocabulario ('repuesto',
-      // 'servicio', 'mano_obra', 'free_line'); SaleItem.item_type es
-      // 'product'/'service'/'free_line' y por defecto cae en 'product' si no
-      // se especifica. Sin este mapeo, toda la mano de obra quedaba como
-      // 'product' -- generateSaleEntry la acreditaba como ingreso de
-      // mercancía (413501) en vez de ingreso por servicios (415595), e
-      // inflaba productRevenue mientras sale_revenue_service/sale_cogs_service
-      // nunca se usaban para nada generado desde Taller.
-      const saleItemType = item.item_type === 'repuesto' ? 'product'
-        : item.item_type === 'free_line' ? 'free_line'
-        : 'service'; // 'servicio' / 'mano_obra'
-
-      await SaleItem.create({
-        tenant_id,
-        sale_id:          sale.id,
-        item_type:        saleItemType,
-        product_id:       item.product_id,
-        product_name:     item.product_name,
-        product_sku:      item.product_sku,
-        quantity:         item.quantity,
-        unit_price:       item.unit_price,
-        unit_cost,
-        discount_percentage: 0,
-        discount_amount:  0,
-        tax_percentage:   line.tax_percentage,
-        tax_amount:       line.tax_amount,
-        subtotal:         line.subtotal,
-        total:            line.total,
-        technician_id:    item.technician_id || null,
-        // Para descontar de la comisión de la OT lo devuelto sobre esta factura.
-        work_order_item_id: item.id,
-        ...pickComboFields(item),
-      }, { transaction });
-
-      // Crear movimiento de salida de inventario -- solo si este ítem todavía
-      // no había descontado stock (ver nota arriba). Si ya lo hizo vía
-      // addItem/applyItemStockMovement, el kardex ya refleja la salida y no
-      // hay nada que validar ni descontar de nuevo.
-      if (!item.inventory_movement_id && product && product.track_inventory && item.product_id) {
-        // Validar stock si no permite negativos
-        if (!product.allow_negative_stock) {
-          const disponible = parseFloat(product.current_stock || 0);
-          const solicitado = parseFloat(item.quantity);
-          if (disponible < solicitado) {
-            const { getEquivalentsWithStock } = require('../../utils/equivalenceHelper');
-            const alternatives = await getEquivalentsWithStock(product.id, tenant_id);
-            await transaction.rollback();
-            return reply(400, {
-              success: false,
-              message: `Stock insuficiente para ${product.name}: disponible ${disponible}, solicitado ${solicitado}`,
-              alternatives,
-            });
-          }
+    // Ítems del documento + movimientos de inventario (solo los aprobados/facturables).
+    // Devuelve una respuesta de error (y deja la transacción revertida) si
+    // falta stock; null si todo salió bien.
+    const addDocumentItems = async (doc, lines, docNumber) => {
+      for (const line of lines) {
+        const { item } = line;
+        // Obtener costo actual del producto si es un producto con inventario
+        let unit_cost = 0;
+        let product = null;
+        if (item.product_id) {
+          product = await Product.findOne({ where: { id: item.product_id, tenant_id }, transaction });
+          unit_cost = product?.average_cost || 0;
         }
-
-        await createMovement({
+  
+        // Fase 0 (corrección de doble descuento, H2): si el ítem ya tiene
+        // inventory_movement_id, addItem() ya descontó el stock cuando el
+        // repuesto se agregó a la OT (ver applyItemStockMovement) -- crear otro
+        // movimiento de salida acá lo descontaría por segunda vez, y si la OT
+        // consumió las últimas unidades esto hacía fallar la remisión con
+        // "Stock insuficiente" contra un current_stock que ya había bajado de
+        // más. Se reutiliza el costo del movimiento original para que el costo
+        // de venta del SaleItem coincida con el que ya quedó en el kardex.
+        let originalMovement = null;
+        if (item.inventory_movement_id) {
+          originalMovement = await InventoryMovement.findOne({
+            where: { id: item.inventory_movement_id, tenant_id },
+            transaction,
+          });
+          if (originalMovement) unit_cost = parseFloat(originalMovement.unit_cost) || unit_cost;
+        }
+  
+        // WorkOrderItem.item_type usa su propio vocabulario ('repuesto',
+        // 'servicio', 'mano_obra', 'free_line'); SaleItem.item_type es
+        // 'product'/'service'/'free_line' y por defecto cae en 'product' si no
+        // se especifica. Sin este mapeo, toda la mano de obra quedaba como
+        // 'product' -- generateSaleEntry la acreditaba como ingreso de
+        // mercancía (413501) en vez de ingreso por servicios (415595), e
+        // inflaba productRevenue mientras sale_revenue_service/sale_cogs_service
+        // nunca se usaban para nada generado desde Taller.
+        const saleItemType = item.item_type === 'repuesto' ? 'product'
+          : item.item_type === 'free_line' ? 'free_line'
+          : 'service'; // 'servicio' / 'mano_obra'
+  
+        await SaleItem.create({
           tenant_id,
-          movement_type:   'salida',
-          movement_reason: 'sale',
-          reference_type:  'sale',
-          reference_id:    sale.id,
-          product_id:      item.product_id,
-          warehouse_id:    order.warehouse_id || null,
-          quantity:        item.quantity,
+          sale_id:          doc.id,
+          item_type:        saleItemType,
+          product_id:       item.product_id,
+          product_name:     item.product_name,
+          product_sku:      item.product_sku,
+          quantity:         item.quantity,
+          unit_price:       item.unit_price,
           unit_cost,
-          user_id:         req.user.id,
-          movement_date:   coToday(),
-          notes:           `Remisión ${sale_number} - OT ${order.order_number}`,
-        }, transaction);
+          discount_percentage: 0,
+          discount_amount:  0,
+          tax_percentage:   line.tax_percentage,
+          tax_amount:       line.tax_amount,
+          subtotal:         line.subtotal,
+          total:            line.total,
+          technician_id:    item.technician_id || null,
+          // Para descontar de la comisión de la OT lo devuelto sobre esta factura.
+          work_order_item_id: item.id,
+          ...pickComboFields(item),
+        }, { transaction });
+  
+        // Crear movimiento de salida de inventario -- solo si este ítem todavía
+        // no había descontado stock (ver nota arriba). Si ya lo hizo vía
+        // addItem/applyItemStockMovement, el kardex ya refleja la salida y no
+        // hay nada que validar ni descontar de nuevo.
+        if (!item.inventory_movement_id && product && product.track_inventory && item.product_id) {
+          // Validar stock si no permite negativos
+          if (!product.allow_negative_stock) {
+            const disponible = parseFloat(product.current_stock || 0);
+            const solicitado = parseFloat(item.quantity);
+            if (disponible < solicitado) {
+              const { getEquivalentsWithStock } = require('../../utils/equivalenceHelper');
+              const alternatives = await getEquivalentsWithStock(product.id, tenant_id);
+              await transaction.rollback();
+              return reply(400, {
+                success: false,
+                message: `Stock insuficiente para ${product.name}: disponible ${disponible}, solicitado ${solicitado}`,
+                alternatives,
+              });
+            }
+          }
+  
+          await createMovement({
+            tenant_id,
+            movement_type:   'salida',
+            movement_reason: 'sale',
+            reference_type:  'sale',
+            reference_id:    doc.id,
+            product_id:      item.product_id,
+            warehouse_id:    order.warehouse_id || null,
+            quantity:        item.quantity,
+            unit_cost,
+            user_id:         req.user.id,
+            movement_date:   coToday(),
+            notes:           `Remisión ${docNumber} - OT ${order.order_number}`,
+          }, transaction);
+        }
       }
+      return null;
+    };
+
+    const itemsError = await addDocumentItems(sale, saleLines, sale_number);
+    if (itemsError) return itemsError;
+
+    // Cobro dividido: remisión a crédito a nombre del tercero con sus líneas.
+    // Se numera después de crear el documento del cliente (el consecutivo REM
+    // sale de la tabla: dos números pedidos antes de guardar se repetirían).
+    // No lleva abonos ni cobro: el cliente pagó su parte; el tercero paga con
+    // la factura mensual agrupada (Pendientes por facturar).
+    let thirdPartySale = null;
+    if (splitBilling) {
+      const tpCustomer = order.bill_to;
+      const tpLines = toSaleLines(thirdPartyItems);
+      const tpGross = thirdPartyTotals.subtotal + thirdPartyTotals.tax_amount;
+      const tpTotal = Math.max(0, woPayments.round2(tpGross - thirdPartyDiscount));
+      let tpRetentions = taxService.calculateRetentions(tpLines, tenantTaxConfig, taxService.customerRetentionConfig(tpCustomer));
+      tpRetentions = taxService.scaleRetentions(tpRetentions, tpGross, thirdPartyDiscount);
+      const { generateSaleNumber } = require('../sales/sales.controller');
+      const tpNumber = await generateSaleNumber(tenant_id, 'remision', transaction);
+      thirdPartySale = await Sale.create({
+        ...docCommonFields,
+        sale_number: tpNumber,
+        document_type: 'remision',
+        ...docCustomerFields(tpCustomer, order.bill_to_customer_id, personLabel(tpCustomer) || 'Tercero'),
+        subtotal:        thirdPartyTotals.subtotal,
+        tax_amount:      thirdPartyTotals.tax_amount,
+        discount_amount: thirdPartyDiscount,
+        total_amount:    tpTotal,
+        paid_amount:     0,
+        payment_status:  'pending',
+        payment_method:  null,
+        ...require('../../services/sales/paymentTerms.service').resolvePaymentTerms({
+          total: tpTotal, settled: 0, paymentTerms: tpCustomer?.payment_terms,
+        }),
+        payment_history: [],
+        dian_status:     'not_applicable',
+        notes: [
+          `Generada desde OT ${order.order_number} (cobro dividido: parte del tercero; la del cliente va en ${sale_number})`,
+          ...thirdPartyNotes,
+        ].filter(Boolean).join(' · ') + workPerformedNote,
+        ...retentionFields(tpRetentions),
+        tax_breakdown: taxService.buildTaxBreakdown(tpLines, tpRetentions),
+      }, { transaction });
+      const tpItemsError = await addDocumentItems(thirdPartySale, tpLines, tpNumber);
+      if (tpItemsError) return tpItemsError;
+      await sale.update({
+        notes: `${sale.notes || ''}${sale.notes ? ' · ' : ''}Lo demás lo paga ${personLabel(tpCustomer) || 'el tercero'} en ${tpNumber}${order.warranty_claim_number ? ` (reclamación N° ${order.warranty_claim_number})` : ''}`,
+      }, { transaction });
     }
 
     const excessAdvances = await woPayments.moveToAdvances({
       order,
+      customerId: mainCustomerId,
       portions: excessPortions,
       tenantId: tenant_id,
       userId: req.user.id,
@@ -3779,7 +3973,8 @@ async function generateSaleCore(req) {
     const alreadyDelivered = order.status === 'entregado';
     const pickedUp = alreadyDelivered || !order.vehicle_id || req.body.vehicle_picked_up === true;
     await order.update({
-      sale_id: sale.id, status: pickedUp ? 'entregado' : 'por_retirar', closed_at: now,
+      sale_id: sale.id, third_party_sale_id: thirdPartySale?.id || null,
+      status: pickedUp ? 'entregado' : 'por_retirar', closed_at: now,
       delivered_at: pickedUp ? ((alreadyDelivered && order.delivered_at) || now) : null,
       payment_history: updatedWoHistory,
       // Sin lo que pasó a anticipo (excedente): así, si la OT se reversa, su saldo vuelve a ser real.
@@ -3808,12 +4003,14 @@ async function generateSaleCore(req) {
     // por acá y quedaban sin asiento, descuadrando el libro diario contra
     // las ventas reales del taller.
     setImmediate(async () => {
-      try {
-        const { generateSaleEntry } = require('../../services/accounting/autoEntries.service');
-        const finalSaleForAccounting = await Sale.findByPk(sale.id, { include: [{ model: SaleItem, as: 'items' }] });
-        await generateSaleEntry(finalSaleForAccounting, finalSaleForAccounting.items, tenant_id, req.user.id);
-      } catch (err) {
-        logger.warn(`[accounting] Error generando asiento de venta ${sale.id} (desde cierre de OT ${order.id}): ${err.message}`);
+      const { generateSaleEntry } = require('../../services/accounting/autoEntries.service');
+      for (const doc of [sale, thirdPartySale].filter(Boolean)) {
+        try {
+          const finalSaleForAccounting = await Sale.findByPk(doc.id, { include: [{ model: SaleItem, as: 'items' }] });
+          await generateSaleEntry(finalSaleForAccounting, finalSaleForAccounting.items, tenant_id, req.user.id);
+        } catch (err) {
+          logger.warn(`[accounting] Error generando asiento de venta ${doc.id} (desde cierre de OT ${order.id}): ${err.message}`);
+        }
       }
     });
 
@@ -3839,6 +4036,11 @@ async function generateSaleCore(req) {
         sale_id: sale.id, sale_number: sale.sale_number, total_amount: sale.total_amount, work_order_status: order.status,
         paid_amount: salePaid, balance: woPayments.round2(saleTotalAmount - salePaid), payment_form: sale.payment_form,
         receipts: checkoutPayments.map(({ payment_id, receipt_number, amount, method }) => ({ payment_id, receipt_number, amount, method })),
+        // Cobro dividido: remisión al tercero con su parte.
+        third_party_sale: thirdPartySale ? {
+          id: thirdPartySale.id, sale_number: thirdPartySale.sale_number, total_amount: thirdPartySale.total_amount,
+          customer_name: thirdPartySale.customer_name,
+        } : null,
       },
     });
   } catch (error) {
@@ -4335,7 +4537,7 @@ const generatePDF = async (req, res) => {
             token = require('crypto').randomUUID();
             await WorkOrder.update({ share_token: token }, { where: { id: order.id, tenant_id } });
           }
-          shareUrl = `${process.env.FRONTEND_URL || 'https://tu-app.vercel.app'}/ot/${token}`;
+          shareUrl = `${frontendBaseUrl('https://tu-app.vercel.app')}/ot/${token}`;
         }
         pdfBuffer = await svc.generateServiceOrderPDFBuffer(order, tenant, { shareUrl, hidePrices: req.user.role === 'technician' });
         filename = `orden-servicio-${order.order_number}.pdf`;
@@ -4592,7 +4794,7 @@ const generateShareToken = async (req, res) => {
       await order.update({ share_token: token });
     }
 
-    const frontendUrl = process.env.FRONTEND_URL || 'https://tu-app.vercel.app';
+    const frontendUrl = frontendBaseUrl('https://tu-app.vercel.app');
     const shareUrl = `${frontendUrl}/ot/${token}`;
 
     const whatsappUrl = buildWaLink(
@@ -4892,7 +5094,7 @@ const sendWhatsApp = async (req, res) => {
       return res.status(400).json({ success: false, message: 'El cliente no tiene número de teléfono registrado.' });
     }
 
-    const frontendUrl = process.env.FRONTEND_URL || 'https://tu-app.vercel.app';
+    const frontendUrl = frontendBaseUrl('https://tu-app.vercel.app');
     const shareUrl = `${frontendUrl}/ot/${token}`;
     const message  = `Hola! Te compartimos el estado de tu Orden de Trabajo *${order.order_number}*.\nPuedes consultarla en tiempo real aquí:\n${shareUrl}`;
     const template = eventTemplate(tenant, 'work_order_status', [greetingName(order.customer), order.order_number], token);
@@ -4907,4 +5109,4 @@ const sendWhatsApp = async (req, res) => {
 module.exports = {
   // Usados por la integración con Impulsa (services/impulsa/otImport.service.js)
   createWorkOrderCore, createCatalogItem, destroyItemRestoringStock, recalcOrderTotals, workOrderItemTypeForProduct, WorkOrderItemError,
-  list, getById, create, update, setDriver, setBillTo, changeStatus, revertStatus, addItem, updateItem, removeItem, addCombo, updateCombo, removeCombo, generateSale, generateSaleCore, uploadPhotos, deletePhoto, productivity, generatePDF, updateChecklist, getReport, generateShareToken, getPublicOrder, sendWhatsApp, registerPayment, getPaymentHistory, sendQuoteRequest, resendQuoteRequest, applyApprovedItems, registerManualApproval, closeWithoutInvoice, respondQuoteRequest, getPendingQuoteNotifications, markQuoteNotificationSeen, markAllQuoteNotificationsSeen, getWorkshopQuotes, listWorkshopQuoteRows, listDiagnosisMarks, addDiagnosisMark, updateDiagnosisMark, removeDiagnosisMark, generateItemsFromMarks, convertQuoteToWorkOrder, quickCreate };
+  list, getById, create, update, setDriver, setBillTo, setItemPayer, changeStatus, revertStatus, addItem, updateItem, removeItem, addCombo, updateCombo, removeCombo, generateSale, generateSaleCore, uploadPhotos, deletePhoto, productivity, generatePDF, updateChecklist, getReport, generateShareToken, getPublicOrder, sendWhatsApp, registerPayment, getPaymentHistory, sendQuoteRequest, resendQuoteRequest, applyApprovedItems, registerManualApproval, closeWithoutInvoice, respondQuoteRequest, getPendingQuoteNotifications, markQuoteNotificationSeen, markAllQuoteNotificationsSeen, getWorkshopQuotes, listWorkshopQuoteRows, listDiagnosisMarks, addDiagnosisMark, updateDiagnosisMark, removeDiagnosisMark, generateItemsFromMarks, convertQuoteToWorkOrder, quickCreate };

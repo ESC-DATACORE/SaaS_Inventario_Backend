@@ -306,7 +306,7 @@ app.use('/api/workshop/work-orders',           authMiddleware, tenantMiddleware,
 app.use('/api/workshop/appointments',          authMiddleware, tenantMiddleware, branchMiddleware, appointmentsRoutes);
 app.use('/api/workshop/board',                 authMiddleware, tenantMiddleware, branchMiddleware, requireModule('workshop'), require('./routes/workshop/workshopBoard.routes'));
 app.use('/api/workshop/order-types',           authMiddleware, tenantMiddleware, branchMiddleware, requireModule('workshop'), require('./routes/workshop/workOrderTypes.routes'));
-app.use('/api/workshop/commission-settlements',authMiddleware, tenantMiddleware, commissionSettlementsRoutes);
+app.use('/api/workshop/commission-settlements',authMiddleware, tenantMiddleware, branchMiddleware, commissionSettlementsRoutes);
 app.use('/api/workshop/commission-categories', authMiddleware, tenantMiddleware, commissionCategoriesRoutes);
 app.use('/api/workshop/maintenance-types',     authMiddleware, tenantMiddleware, maintenanceTypesRoutes);
 // Tempario (tiempos y tarifas de mano de obra) y productividad de técnicos
@@ -324,8 +324,8 @@ app.use('/api/categories',                     authMiddleware, tenantMiddleware,
 app.use('/api/inventory/suppliers',            authMiddleware, tenantMiddleware, requireModule('inventory'), suppliersRoutes);
 app.use('/api/inventory/purchases',            authMiddleware, tenantMiddleware, branchMiddleware, purchasesRoutes);
 app.use('/api/inventory/movements',            authMiddleware, tenantMiddleware, branchMiddleware, movementsRoutes);
-app.use('/api/inventory/adjustments',          authMiddleware, tenantMiddleware, adjustmentsRoutes);
-app.use('/api/inventory/physical-counts',      authMiddleware, tenantMiddleware, physicalCountsRoutes);
+app.use('/api/inventory/adjustments',          authMiddleware, tenantMiddleware, branchMiddleware, adjustmentsRoutes);
+app.use('/api/inventory/physical-counts',      authMiddleware, tenantMiddleware, branchMiddleware, physicalCountsRoutes);
 app.use('/api/inventory/combos',               authMiddleware, tenantMiddleware, combosRoutes);
 app.use('/api/inventory/cost-alerts',          authMiddleware, tenantMiddleware, costAlertsRoutes);
 app.use('/api/inventory/order-lists',          authMiddleware, tenantMiddleware, requireModule('inventory'), orderListsRoutes);
@@ -336,7 +336,7 @@ app.use('/api/branches',                       authMiddleware, tenantMiddleware,
 app.use('/api/stock-alerts',                   authMiddleware, tenantMiddleware, stockAlertsRoutes);
 app.use('/api/form-drafts',                    authMiddleware, tenantMiddleware, formDraftsRoutes);
 app.use('/api/consents',                       authMiddleware, tenantMiddleware, consentsRoutes);
-app.use('/api/payable-alerts',                 authMiddleware, tenantMiddleware, requireModule('treasury'), payableAlertsRoutes);
+app.use('/api/payable-alerts',                 authMiddleware, tenantMiddleware, branchMiddleware, requireModule('treasury'), payableAlertsRoutes);
 app.use('/api/notifications',                  authMiddleware, tenantMiddleware, branchMiddleware, notificationsBundleRoutes);
 app.use('/api/dashboard',                      authMiddleware, tenantMiddleware, dashboardRoutes);
 
@@ -377,7 +377,7 @@ app.use('/api/crm/reward-rules',                authMiddleware, tenantMiddleware
 app.use('/api/crm/rewards',                    authMiddleware, tenantMiddleware, branchMiddleware, requireModule('crm'), crmRewardsRoutes);
 app.use('/api/crm/gamification-settings',      authMiddleware, tenantMiddleware, branchMiddleware, requireModule('crm'), crmGamificationSettingsRoutes);
 app.use('/api/crm/whatsapp',                   authMiddleware, tenantMiddleware, branchMiddleware, requireModule('crm'), crmWhatsappCloudRoutes);
-app.use('/api/accounts-receivable',            authMiddleware, tenantMiddleware, requireModule('receivables'), accountsReceivableRoutes);
+app.use('/api/accounts-receivable',            authMiddleware, tenantMiddleware, branchMiddleware, requireModule('receivables'), accountsReceivableRoutes);
 app.use('/api/accounts-payable',               authMiddleware, tenantMiddleware, branchMiddleware, requireModule('treasury'), accountsPayableRoutes);
 app.use('/api/expenses',                       authMiddleware, tenantMiddleware, branchMiddleware, requireModule('treasury'), expensesRoutes);
 app.use('/api/payment-batches',                authMiddleware, tenantMiddleware, requireModule('treasury'), paymentBatchesRoutes);

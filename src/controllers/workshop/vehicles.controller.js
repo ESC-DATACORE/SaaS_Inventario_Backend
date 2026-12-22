@@ -1,5 +1,6 @@
 // backend/src/controllers/workshop/vehicles.controller.js
 const { CLOSED_STATUSES } = require('../../utils/workOrderStatus');
+const { frontendBaseUrl } = require('../../utils/publicBaseUrl');
 const crypto = require('crypto');
 const logger = require('../../config/logger');
 const { Vehicle, Customer, WorkOrder, WorkOrderItem, User, Sale, Tenant, VehicleReminderLog, VehicleOwner, Warehouse, Branch } = require('../../models');
@@ -202,7 +203,7 @@ const remove = async (req, res) => {
 // Ver 00 - Documentación/plan-portal-mantenimiento-vehiculo.md secciones 5 y 8.
 
 const portalUrlFor = (token) =>
-  `${process.env.FRONTEND_URL || 'https://tu-app.vercel.app'}/portal/vehiculo/${token}`;
+  `${frontendBaseUrl('https://tu-app.vercel.app')}/portal/vehiculo/${token}`;
 
 /**
  * Devuelve el portal_token del vehículo, generándolo la primera vez. El token

@@ -8,13 +8,14 @@
 //               soporte/superadmin a mano (ver superadmin.routes.js),
 //               no hay autoservicio para esa parte todavía.
 const jwt = require('jsonwebtoken');
+const { frontendBaseUrl } = require('../../utils/publicBaseUrl');
 const logger = require('../../config/logger') || console;
 const { TenantMetaConfig } = require('../../models');
 const metaClient = require('../../services/meta/metaClient');
 const { encryptToken } = require('../../utils/metaTokenCrypto');
 
 const JWT_SECRET = process.env.JWT_SECRET;
-const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
+const FRONTEND_URL = frontendBaseUrl('http://localhost:5173');
 const BACKEND_PUBLIC_URL = process.env.BACKEND_PUBLIC_URL || 'http://localhost:5000';
 // OJO: vive bajo /api/webhooks/meta (ruta PÚBLICA, sin authMiddleware) y no
 // bajo /api/crm/meta-integration -- el navegador llega acá recién saliendo

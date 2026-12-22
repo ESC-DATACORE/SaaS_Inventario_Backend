@@ -357,6 +357,9 @@ const getSupplierReturns = async (req, res) => {
     if (status) where.status = status;
     if (start_date) where.return_date = { [Op.gte]: start_date };
     if (end_date) where.return_date = { ...where.return_date, [Op.lte]: end_date };
+    // Sede: la de la compra devuelta. Quien no ve todas, solo la suya.
+    const branchId = require('../../utils/branchFilter').resolveBranchFilter(req);
+    if (branchId) where['$purchase.branch_id$'] = branchId;
 
     const { count, rows } = await SupplierReturn.findAndCountAll({
       where,

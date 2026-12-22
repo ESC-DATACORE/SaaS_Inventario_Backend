@@ -21,6 +21,12 @@ const includePurchase = {
   ]
 };
 
+// Sede: quien no ve todas (gerente y demás roles, o admin con sedes
+// asignadas) solo ve alertas de compras de la suya (utils/branchFilter.js).
+const scopedPurchaseInclude = (branchId) => ({
+  model: Purchase, as: 'purchase', attributes: [], required: true, where: { branch_id: branchId },
+});
+
 /**
  * Obtener todas las alertas de cuentas por pagar con filtros y paginación
  */
@@ -49,10 +55,11 @@ const getPayableAlerts = async (req, res) => {
     if (alert_type) where.alert_type = alert_type;
     if (severity) where.severity = severity;
 
+    const branchId = require('../utils/branchFilter').resolveBranchFilter(req);
     const { count, rows } = await PayableAlert.findAndCountAll({
       where,
       include: [
-        includePurchase,
+        branchId ? { ...includePurchase, required: true, where: { branch_id: branchId } } : includePurchase,
         {
           model: User,
           as: 'resolver',
@@ -232,23 +239,26 @@ const deletePayableAlert = async (req, res) => {
 const getPayableAlertsStats = async (req, res) => {
   try {
     const tenant_id = req.user.tenant_id;
+    const branchId = require('../utils/branchFilter').resolveBranchFilter(req);
+    const include = branchId ? [scopedPurchaseInclude(branchId)] : [];
 
-    const totalActive = await PayableAlert.count({ where: { tenant_id, status: 'active' } });
+    const totalActive = await PayableAlert.count({ where: { tenant_id, status: 'active' }, include });
     const overdueAlerts = await PayableAlert.count({
-      where: { tenant_id, status: 'active', alert_type: 'overdue' }
+      where: { tenant_id, status: 'active', alert_type: 'overdue' }, include
     });
     const dueSoonAlerts = await PayableAlert.count({
-      where: { tenant_id, status: 'active', alert_type: 'due_soon' }
+      where: { tenant_id, status: 'active', alert_type: 'due_soon' }, include
     });
 
     const totalBalanceActive = await PayableAlert.sum('balance', {
-      where: { tenant_id, status: 'active' }
+      where: { tenant_id, status: 'active' }, include
     });
 
     const bySeverity = await PayableAlert.findAll({
       where: { tenant_id, status: 'active' },
-      attributes: ['severity', [sequelize.fn('COUNT', sequelize.col('id')), 'count']],
-      group: ['severity'],
+      include,
+      attributes: ['severity', [sequelize.fn('COUNT', sequelize.col('PayableAlert.id')), 'count']],
+      group: ['PayableAlert.severity'],
       raw: true
     });
 

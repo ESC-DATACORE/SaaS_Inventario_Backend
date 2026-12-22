@@ -40,6 +40,7 @@ const DEFAULT_SETTINGS = {
   staff_signature_label: 'FIRMA DEL ENCARGADO EN EL TALLER - RECEPCIÓN',
   claim_stub: true,
   claim_note: 'Es INDISPENSABLE presentar este desprendible para hacerle entrega de su vehículo.',
+  claim_conditions: '',      // condiciones impresas en el desprendible (vacío = sin condiciones)
   pickup_enabled: true,
   pickup_text: 'AUTORIZO AL SEÑOR(A) {{autorizado}} CON C.C. No. {{documento_autorizado}} PARA RETIRAR EL VEHÍCULO {{marca}} {{linea}} DE PLACAS {{placa}}.',
   pickup_include_conditions: true,
@@ -84,6 +85,7 @@ function getServiceOrderPrintSettings(tenant) {
     if (typeof s[k] !== 'string' || !s[k].trim()) s[k] = DEFAULT_SETTINGS[k];
   }
   s.conditions = str(s.conditions, 20000);
+  s.claim_conditions = str(s.claim_conditions, 4000);
   return s;
 }
 
@@ -94,7 +96,7 @@ function sanitizeServiceOrderPrint(input) {
   for (const k of ['enabled', 'show_prices', 'claim_stub', 'pickup_enabled', 'pickup_include_conditions']) {
     if (k in input) out[k] = !!input[k];
   }
-  for (const [k, max] of [['title', 60], ['acceptance_text', 1000], ['customer_signature_label', 80], ['staff_signature_label', 80], ['claim_note', 300], ['pickup_text', 1500], ['conditions', 20000]]) {
+  for (const [k, max] of [['title', 60], ['acceptance_text', 1000], ['customer_signature_label', 80], ['staff_signature_label', 80], ['claim_note', 300], ['pickup_text', 1500], ['conditions', 20000], ['claim_conditions', 4000]]) {
     if (k in input) out[k] = str(input[k], max);
   }
   if ('received_documents' in input) {

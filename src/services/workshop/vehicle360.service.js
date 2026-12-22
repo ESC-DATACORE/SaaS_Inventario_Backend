@@ -9,6 +9,7 @@
 // quita todo dato personal (propietarios, solicitantes, técnicos con
 // apellido, valores).
 const { isClosed } = require('../../utils/workOrderStatus');
+const { frontendBaseUrl } = require('../../utils/publicBaseUrl');
 const { Op } = require('sequelize');
 const {
   Vehicle, Customer, WorkOrder, WorkOrderItem, User, Sale, WorkshopAppointment,
@@ -398,7 +399,7 @@ async function publicView(vehicle) {
   const src = await loadSources(vehicle);
   const odometer = buildOdometer(vehicle, src);
   const published = src.inspections.filter((i) => i.status === 'finalized' && i.is_public);
-  const frontendUrl = process.env.FRONTEND_URL || 'https://tu-app.vercel.app';
+  const frontendUrl = frontendBaseUrl('https://tu-app.vercel.app');
   return {
     odometer: {
       unit: odometer.unit,

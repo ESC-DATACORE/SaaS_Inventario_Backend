@@ -3,6 +3,7 @@ const { Expense, Supplier, Branch, User, Project } = require('../../models');
 const { resolveDocumentProject } = require('../../services/projects/projectRef.service');
 const { sequelize } = require('../../config/database');
 const { Op } = require('sequelize');
+const { resolveBranchFilter } = require('../../utils/branchFilter');
 const { resolveSelectedBankAccountId } = require('../../services/accounting/bankAccountSelection');
 const { expenseNetPayable, expenseBalance, expensePaymentStatus } = require('../../utils/expenseAmounts');
 
@@ -46,7 +47,7 @@ const generateExpenseNumber = async (tenant_id, transaction = null) => {
 const getExpenses = async (req, res) => {
   try {
     const {
-      search = '', category, payment_status, branch_id, project_id,
+      search = '', category, payment_status, project_id,
       start_date, end_date, sort_by = 'expense_date', sort_order = 'DESC',
       page = 1, limit = 20
     } = req.query;
@@ -57,6 +58,9 @@ const getExpenses = async (req, res) => {
 
     if (category) where.category = category;
     if (payment_status) where.payment_status = payment_status;
+    // Sede: quien no ve todas (gerente y demás roles, o admin con sedes
+    // asignadas) solo ve la suya; el branch_id de la URL solo filtra para el admin.
+    const branch_id = resolveBranchFilter(req);
     if (branch_id) where.branch_id = branch_id;
     if (project_id) where.project_id = project_id;
 
@@ -120,9 +124,10 @@ const getExpenseById = async (req, res) => {
 const getExpensesSummary = async (req, res) => {
   try {
     const tenant_id = req.user.tenant_id;
-    const { from_date, to_date, branch_id } = req.query;
+    const { from_date, to_date } = req.query;
 
     const where = { tenant_id };
+    const branch_id = resolveBranchFilter(req);
     if (branch_id) where.branch_id = branch_id;
     if (from_date && to_date) where.expense_date = { [Op.between]: [from_date, to_date] };
     else if (from_date) where.expense_date = { [Op.gte]: from_date };

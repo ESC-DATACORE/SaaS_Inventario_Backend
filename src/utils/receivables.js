@@ -29,10 +29,17 @@ const receivableDocumentTypes = (req) => (shouldHideRemisiones(req) ? ['factura'
 // sus remisiones agrupadas -- se excluye para no cobrarlo dos veces. Con
 // remisiones ocultas es al revés: la factura consolidada es la que se ve
 // (su paid_amount se sincroniza desde las remisiones).
-const receivableWhere = (req) => ({
-  document_type: { [Op.in]: receivableDocumentTypes(req) },
-  ...(shouldHideRemisiones(req) ? {} : consolidatedExclusionWhere()),
-});
+// Sede: quien no ve todas (gerente y demás roles, o admin con sedes
+// asignadas) solo ve la cartera de la suya (utils/branchFilter.js); el admin
+// que ve todas puede filtrar con ?branch_id.
+const receivableWhere = (req) => {
+  const branchId = require('./branchFilter').resolveBranchFilter(req);
+  return {
+    document_type: { [Op.in]: receivableDocumentTypes(req) },
+    ...(shouldHideRemisiones(req) ? {} : consolidatedExclusionWhere()),
+    ...(branchId ? { branch_id: branchId } : {}),
+  };
+};
 
 // Documentos con saldo pendiente: confirmados o entregados, sin pagar del todo.
 const pendingReceivableWhere = (req) => ({

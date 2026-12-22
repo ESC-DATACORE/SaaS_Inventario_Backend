@@ -1,5 +1,5 @@
 const logger = require('../../config/logger');
-const { backendBaseUrl } = require('../../utils/publicBaseUrl');
+const { backendBaseUrl, frontendBaseUrl } = require('../../utils/publicBaseUrl');
 // backend/src/controllers/sales/sales.controller.js
 const { Sale, SaleItem, Customer, Product, Vehicle, Tenant, InventoryMovement, DianResolution, CustomerReturn, User, Branch, Warehouse, SaleDiagnosisMark, DiagramTemplate, CustomerInteraction, Project } = require('../../models');
 const { resolveDocumentProject } = require('../../services/projects/projectRef.service');
@@ -22,6 +22,7 @@ const { resolveBranchFilter } = require('../../utils/branchFilter');
 const { buildStockWarnings } = require('../../services/inventory/stockInProcess.service');
 const { resolveUnitCost } = require('../../utils/costResolver');
 const { pickComboFields, presentComboLines, expandComboApprovals } = require('../../utils/comboLines');
+const { pickVehicleDetails } = require('../../utils/saleItemVehicle');
 const { applyRemisionFilter } = require('../../utils/remisionVisibility');
 const { getCurrentSchema } = require('../../config/tenantContext');
 const { saleBalance, salePaymentStatus } = require('../../utils/saleAmounts');
@@ -557,6 +558,7 @@ const create = async (req, res) => {
           subtotal: ftb, total: ftotal, unit_cost: 0,
           technician_id: item.technician_id || null,
           ...pickComboFields(item),
+          ...pickVehicleDetails(item),
         });
         continue;
       }
@@ -593,6 +595,7 @@ const create = async (req, res) => {
         unit_cost: product.product_type === 'service' ? 0 : (product.average_cost || 0),
         technician_id: item.technician_id || null,
         ...pickComboFields(item),
+        ...pickVehicleDetails(item),
       });
     }
 
@@ -792,6 +795,7 @@ const create = async (req, res) => {
         notes: null,
         technician_id: item.technician_id || null,
         ...pickComboFields(item),
+        ...pickVehicleDetails(item),
       })),
       { transaction }
     );
@@ -1096,6 +1100,7 @@ const update = async (req, res) => {
             tax_percentage: ftaxpct, tax_amount: ftax, iva_status: ftaxpct > 0 ? 'gravado' : null, subtotal: ftb, total: ftotal, unit_cost: 0,
             technician_id: item.technician_id || null,
             ...pickComboFields(item),
+            ...pickVehicleDetails(item),
           });
           continue;
         }
@@ -1122,6 +1127,7 @@ const update = async (req, res) => {
           unit_cost: product.product_type === 'service' ? 0 : (product.average_cost || 0),
           technician_id: item.technician_id || null,
           ...pickComboFields(item),
+          ...pickVehicleDetails(item),
         });
       }
 
@@ -2664,7 +2670,7 @@ const generateShareLink = async (req, res) => {
     // BACKEND_URL puede no estar seteado en algunos entornos -- si falta,
     // se reconstruye desde el propio request en vez de dejar el link relativo.
     const backendUrl = backendBaseUrl(req);
-    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/$/, '');
+    const frontendUrl = frontendBaseUrl('');
     const pdfUrl = `${backendUrl}/api/public/pdf/${token}`;
     // El link que se comparte SIEMPRE debe apuntar al frontend (la SPA
     // consulta la API por dentro) -- antes, para factura/remisión, `url`
@@ -2734,7 +2740,7 @@ const sendWhatsApp = async (req, res) => {
     // BACKEND_URL puede no estar seteado en algunos entornos -- si falta,
     // se reconstruye desde el propio request en vez de dejar el link relativo.
     const backendUrl = backendBaseUrl(req);
-    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/$/, '');
+    const frontendUrl = frontendBaseUrl('');
     const pdfUrl = `${backendUrl}/api/public/pdf/${token}`;
     // Igual que en generateShareLink: el link compartido por WhatsApp debe
     // apuntar siempre al frontend, no al endpoint del backend que sirve el

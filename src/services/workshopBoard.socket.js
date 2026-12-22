@@ -17,6 +17,23 @@ let boardNsp = null;
 
 const boardRoom = (tenantId, branchId) => `tenant:${tenantId}:board:${branchId}`;
 
+// Misma regla que branchMiddleware: super_admin y admin sin sedes asignadas
+// ven cualquier sede; los demás, solo las suyas (user_branches vive en el
+// schema del tenant, de ahí el runWithTenantSchema).
+async function canUseBranch(user, branchId) {
+  if (!user?.tenant_id) return false;
+  if (user.role === 'super_admin') return true;
+  const { Tenant } = require('../models');
+  const { runWithTenantSchema } = require('../config/tenantContext');
+  const { getUserBranches } = require('./requestCache');
+  const tenant = await Tenant.findByPk(user.tenant_id, { attributes: ['id', 'schema_name'] });
+  if (!tenant) return false;
+  const load = () => getUserBranches(user.tenant_id, user.id);
+  const assigned = tenant.schema_name ? await runWithTenantSchema(tenant.schema_name, load) : await load();
+  if (user.role === 'admin' && assigned.length === 0) return true;
+  return assigned.some((ub) => ub.branch_id === branchId);
+}
+
 function initWorkshopBoardNotifications(io) {
   const nsp = io.of('/workshop-board');
 
@@ -48,10 +65,14 @@ function initWorkshopBoardNotifications(io) {
     const tenantId = socket.user?.tenant_id;
     if (!tenantId) return;
     let current = null;
-    socket.on('board:subscribe', ({ branchId } = {}) => {
+    socket.on('board:subscribe', async ({ branchId } = {}) => {
       if (current) socket.leave(current);
-      current = branchId ? boardRoom(tenantId, branchId) : null;
-      if (current) socket.join(current);
+      current = null;
+      // Solo una sede que el usuario puede operar (gerente y demás roles: sus
+      // sedes asignadas; admin sin sedes asignadas: todas).
+      if (!branchId || !(await canUseBranch(socket.user, branchId).catch(() => false))) return;
+      current = boardRoom(tenantId, branchId);
+      socket.join(current);
     });
   });
 

@@ -20,6 +20,13 @@ const WorkOrderType = sequelize.define('WorkOrderType', {
   bills_third_party: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
   // Tercero sugerido (opcional): la OT lo trae puesto y se puede cambiar.
   bill_to_customer_id: { type: DataTypes.UUID, allowNull: true },
+  // Qué paga el tercero por defecto (migración 2026122101): 'all' todo,
+  // 'labor' mano de obra y servicios (los repuestos al cliente), 'parts' solo
+  // repuestos. Cada línea de la OT lo puede cambiar (work_order_items.paid_by).
+  third_party_scope: {
+    type: DataTypes.STRING(20), allowNull: false, defaultValue: 'all',
+    validate: { isIn: [['all', 'labor', 'parts']] },
+  },
   sort_order: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
   is_active: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
 }, {

@@ -7,6 +7,7 @@ const { sequelize } = require('../../config/database');
 const { WorkshopBay, WorkOrder, Branch } = require('../../models');
 const { runWithTenantSchema } = require('../../config/tenantContext');
 const board = require('../../services/workshop/workshopBoard.service');
+const { seesAllBranches } = require('../../utils/branchFilter');
 
 const fail = (res, error, fallback) => {
   if (error.status) return res.status(error.status).json({ success: false, message: error.message });
@@ -14,11 +15,21 @@ const fail = (res, error, fallback) => {
   return res.status(500).json({ success: false, message: fallback });
 };
 
-// Admin/manager eligen la sede; los demás ven la suya (branchMiddleware).
-function pickBranchId(req) {
-  const canPick = ['admin', 'manager', 'super_admin'].includes(req.user?.role);
-  return (canPick && (req.query.branch_id || req.body?.branch_id)) || req.branch_id || null;
+// Quien ve todas las sedes (admin sin sedes asignadas) elige la sede; los
+// demás -- gerente incluido -- solo la suya (branchMiddleware ya validó que
+// req.branch_id es una de sus sedes asignadas).
+// Un gerente con varias sedes asignadas puede pasar a otra de las suyas.
+async function pickBranchId(req) {
+  const wanted = req.query.branch_id || req.body?.branch_id || null;
+  if (!wanted || wanted === req.branch_id) return req.branch_id || null;
+  if (seesAllBranches(req)) return wanted;
+  const { getUserBranches } = require('../../services/requestCache');
+  const assigned = await getUserBranches(req.tenant_id, req.user.id);
+  return assigned.some((ub) => ub.branch_id === wanted) ? wanted : (req.branch_id || null);
 }
+
+// Una bahía de otra sede no existe para quien no ve todas.
+const outOfScope = (req, bay) => !seesAllBranches(req) && bay && bay.branch_id !== req.branch_id;
 
 async function findBranch(req, branchId) {
   if (!branchId) return null;
@@ -32,7 +43,7 @@ const cleanName = (s) => String(s || '').trim().slice(0, 60);
 // GET /api/workshop/board/bays?branch_id=  (todas, incluidas inactivas, con su OT)
 const listBays = async (req, res) => {
   try {
-    const branchId = pickBranchId(req);
+    const branchId = await pickBranchId(req);
     if (!branchId) return res.json({ success: true, data: [] });
     const bays = await WorkshopBay.findAll({
       where: { tenant_id: req.tenant_id, branch_id: branchId },
@@ -57,7 +68,7 @@ const listBays = async (req, res) => {
 // POST /api/workshop/board/bays { branch_id, name, kind, sort_order }
 const createBay = async (req, res) => {
   try {
-    const branch = await findBranch(req, req.body.branch_id || req.branch_id);
+    const branch = await findBranch(req, await pickBranchId(req));
     if (!branch) return res.status(400).json({ success: false, message: 'Sede no encontrada' });
     const name = cleanName(req.body.name);
     if (!name) return res.status(400).json({ success: false, message: 'El nombre es requerido' });
@@ -81,7 +92,7 @@ const createBay = async (req, res) => {
 const updateBay = async (req, res) => {
   try {
     const bay = await WorkshopBay.findOne({ where: { id: req.params.id, tenant_id: req.tenant_id } });
-    if (!bay) return res.status(404).json({ success: false, message: 'Bahía no encontrada' });
+    if (!bay || outOfScope(req, bay)) return res.status(404).json({ success: false, message: 'Bahía no encontrada' });
     const updates = {};
     if (req.body.name !== undefined) {
       updates.name = cleanName(req.body.name);
@@ -111,7 +122,7 @@ const updateBay = async (req, res) => {
 const deleteBay = async (req, res) => {
   try {
     const bay = await WorkshopBay.findOne({ where: { id: req.params.id, tenant_id: req.tenant_id } });
-    if (!bay) return res.status(404).json({ success: false, message: 'Bahía no encontrada' });
+    if (!bay || outOfScope(req, bay)) return res.status(404).json({ success: false, message: 'Bahía no encontrada' });
     const occupant = await WorkOrder.findOne({ where: { tenant_id: req.tenant_id, bay_id: bay.id }, attributes: ['order_number'] });
     if (occupant) return res.status(409).json({ success: false, message: `No se puede eliminar: la ocupa la OT ${occupant.order_number}` });
     await bay.destroy();
@@ -166,7 +177,7 @@ const setOrderBay = async (req, res) => {
 // GET /api/workshop/board?branch_id=
 const getBoard = async (req, res) => {
   try {
-    const branchId = pickBranchId(req);
+    const branchId = await pickBranchId(req);
     if (!branchId) return res.status(400).json({ success: false, message: 'Selecciona una sede' });
     const data = await board.buildBoard(req.tenant_id, branchId);
     if (!data) return res.status(404).json({ success: false, message: 'Sede no encontrada' });
@@ -201,7 +212,7 @@ const displayPayload = (branch) => ({
 // GET /api/workshop/board/display?branch_id=
 const getDisplay = async (req, res) => {
   try {
-    const branch = await findBranch(req, pickBranchId(req));
+    const branch = await findBranch(req, await pickBranchId(req));
     if (!branch) return res.status(400).json({ success: false, message: 'Sede no encontrada' });
     res.json({ success: true, data: displayPayload(branch) });
   } catch (error) {
@@ -213,7 +224,7 @@ const getDisplay = async (req, res) => {
 // enlace anterior deja de funcionar).
 const regenerateDisplay = async (req, res) => {
   try {
-    const branch = await findBranch(req, pickBranchId(req));
+    const branch = await findBranch(req, await pickBranchId(req));
     if (!branch) return res.status(400).json({ success: false, message: 'Sede no encontrada' });
     const previous = branch.workshop_display_token;
     await branch.update({ workshop_display_token: crypto.randomUUID() });
@@ -227,7 +238,7 @@ const regenerateDisplay = async (req, res) => {
 // DELETE /api/workshop/board/display?branch_id=
 const revokeDisplay = async (req, res) => {
   try {
-    const branch = await findBranch(req, pickBranchId(req));
+    const branch = await findBranch(req, await pickBranchId(req));
     if (!branch) return res.status(400).json({ success: false, message: 'Sede no encontrada' });
     const previous = branch.workshop_display_token;
     await branch.update({ workshop_display_token: null });

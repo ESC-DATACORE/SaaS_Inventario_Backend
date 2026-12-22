@@ -104,6 +104,7 @@ async function createAndSendCreditNote({ tenantId, saleId, items, amount, reason
           subtotal: itemSubtot,
           total: itemSubtot + itemTax + itemInc,
           ...pickComboFields(saleItem),
+          vehicle_details: saleItem.vehicle_details || null,
           _source_item_id: saleItem.id,
           _full_quantity: qtyReq === parseFloat(saleItem.quantity),
         });
@@ -147,6 +148,7 @@ async function createAndSendCreditNote({ tenantId, saleId, items, amount, reason
           subtotal: itemSubtot,
           total: itemSubtot + itemTax + itemInc,
           ...pickComboFields(si),
+          vehicle_details: si.vehicle_details || null,
         });
       }
     } else {
@@ -175,6 +177,7 @@ async function createAndSendCreditNote({ tenantId, saleId, items, amount, reason
           subtotal: itemSubtot,
           total: itemSubtot + itemTax + itemInc,
           ...pickComboFields(si),
+          vehicle_details: si.vehicle_details || null,
         });
       }
     }
@@ -256,6 +259,7 @@ async function createAndSendCreditNote({ tenantId, saleId, items, amount, reason
         total: item.total,
         unit_cost: 0,
         ...pickComboFields(item),
+        vehicle_details: item.vehicle_details || null,
       }, { transaction });
     }
 

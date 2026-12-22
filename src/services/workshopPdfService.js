@@ -1,5 +1,6 @@
 // backend/src/services/workshopPdfService.js
 const PDFDocument = require('pdfkit');
+const { frontendBaseUrl } = require('../utils/publicBaseUrl');
 const https = require('https');
 const http  = require('http');
 const fs    = require('fs');
@@ -94,7 +95,7 @@ const downloadImage = url =>
 // (public/assets/diagrams/...) — el backend las trae por HTTP, no las lee
 // del disco (frontend y backend son despliegues separados).
 const loadDiagramImageBuffer = imagePath => {
-  const base = (process.env.FRONTEND_URL || '').replace(/\/$/, '');
+  const base = frontendBaseUrl('');
   return downloadImage(`${base}/assets/diagrams/${imagePath}`);
 };
 
@@ -692,6 +693,22 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
     // item_type real en WorkOrderItem: 'repuesto' | 'servicio' | 'mano_obra'
     // 'servicio' y 'mano_obra' se totalizan juntos como mano de obra/servicios
     // (mismo criterio que ya usa workOrders.controller.js para sus reportes)
+    // Cobro dividido: las líneas que paga el tercero se marcan y el resumen
+    // muestra cuánto paga cada uno (sin descuento general).
+    const { splitItemsByPayer, itemPayer } = require('./workshop/workOrderBilling');
+    const approvedItems = (order.items || []).filter(i => (i.approval_status || 'aprobado') === 'aprobado');
+    const payerSplit = order.bill_to_customer_id ? splitItemsByPayer(approvedItems, order, order.order_type) : null;
+    const isSplitBilling = !!(payerSplit && payerSplit.thirdParty.length && payerSplit.customer.length);
+    const thirdPartyName = order.bill_to ? (order.bill_to.business_name || `${order.bill_to.first_name || ''} ${order.bill_to.last_name || ''}`.trim()) : 'tercero';
+    if (isSplitBilling) {
+      allItems.forEach((item) => {
+        if (item.item_type !== 'combo' && itemPayer(item, order, order.order_type) === 'third_party') {
+          item.product_name = `${item.product_name || item.product?.name || ''} (paga ${thirdPartyName})`;
+        }
+      });
+    }
+    const sumTotal = (items) => items.reduce((s, i) => s + parseFloat(i.total || 0), 0);
+
     const laborItems = allItems.filter(i => ['servicio', 'mano_obra'].includes(i.item_type));
     const lineItems  = allItems.filter(i => !['servicio', 'mano_obra'].includes(i.item_type));
     const laborTotal = laborItems.reduce((s, i) => s + parseFloat(i.total || 0), 0);
@@ -787,6 +804,8 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
       (!hideWorkOrderTax && tax > 0) ? ['IVA',             COP(tax),  C.dark,   false] : null,
       disc > 0 ? ['Descuento',       `- ${COP(disc)}`, C.orange, false] : null,
                  ['Total a pagar',   COP(tot),  C.primary, true],
+      isSplitBilling ? [`Paga ${thirdPartyName}`.slice(0, 34), COP(sumTotal(payerSplit.thirdParty)), C.dark, false] : null,
+      isSplitBilling ? ['Paga el cliente', COP(sumTotal(payerSplit.customer)), C.dark, false] : null,
       paid > 0 ? ['Pagado',          COP(paid), C.green,  false] : null,
       paid > 0 ? ['Saldo pendiente', COP(bal),  bal > 0 ? C.orange : C.green, true] : null,
     ].filter(Boolean);

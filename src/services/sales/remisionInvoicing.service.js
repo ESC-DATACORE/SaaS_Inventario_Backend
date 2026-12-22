@@ -306,13 +306,19 @@ async function consolidateRemisiones({ saleIds, tenantId, userId, notes }) {
 
   // Origen de cada remisión (OT y placa): va en la nota de la factura y en
   // cada línea, para que el cliente sepa a qué vehículo/orden corresponde.
+  // Cobro dividido: la remisión al tercero está en third_party_sale_id.
   const orders = await WorkOrder.findAll({
-    where: { tenant_id: tenantId, sale_id: { [Op.in]: ids } },
-    attributes: ['sale_id', 'order_number', 'warranty_claim_number'],
+    where: { tenant_id: tenantId, [Op.or]: [{ sale_id: { [Op.in]: ids } }, { third_party_sale_id: { [Op.in]: ids } }] },
+    attributes: ['sale_id', 'third_party_sale_id', 'order_number', 'warranty_claim_number'],
   });
-  const orderBySale = new Map(orders.map((o) => [o.sale_id, o.order_number]));
-  // Número de reclamación de garantía (OT cobradas a la ensambladora).
-  const claimBySale = new Map(orders.filter((o) => o.warranty_claim_number).map((o) => [o.sale_id, o.warranty_claim_number]));
+  const orderBySale = new Map();
+  const claimBySale = new Map(); // Número de reclamación de garantía (OT cobradas a la ensambladora).
+  for (const o of orders) {
+    for (const saleId of [o.sale_id, o.third_party_sale_id].filter(Boolean)) {
+      orderBySale.set(saleId, o.order_number);
+      if (o.warranty_claim_number) claimBySale.set(saleId, o.warranty_claim_number);
+    }
+  }
   const originOf = (r) => [
     `Remisión ${r.sale_number}`,
     orderBySale.get(r.id) ? (/^OT/i.test(orderBySale.get(r.id)) ? orderBySale.get(r.id) : `OT ${orderBySale.get(r.id)}`) : null,

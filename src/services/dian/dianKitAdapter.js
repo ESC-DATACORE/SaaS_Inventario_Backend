@@ -14,6 +14,7 @@ const { DianKit } = require('@dian-kit/sdk-node');
 const logger = require('../../config/logger');
 const { escXml } = require('./dianXmlBuilder');
 const { parseServiceUrls, callWithFailover } = require('../../utils/serviceUrls');
+const { lineDescriptionWithVehicle } = require('../../utils/saleItemVehicle');
 const { dianPaymentMeans } = require('../sales/paymentTerms.service');
 const { isSimulation, simulationConfig, simulatedResponse } = require('./dianSimulation');
 const { parseResponsibilities, formatResponsibilities, partyTaxScheme } = require('../../utils/fiscalResponsibilities');
@@ -245,7 +246,9 @@ function mapLines(items) {
     id: String(idx + 1),
     quantity: Number(item.quantity || 1),
     unitCode: item.unit_code || 'EA',
-    description: item.description || item.name || item.product_name || 'Item',
+    // Moto/vehículo vendido: marca, línea, modelo, chasis, motor, color y
+    // cilindraje van en el detalle del producto (no en observaciones).
+    description: lineDescriptionWithVehicle(item.description || item.name || item.product_name || 'Item', item.vehicle_details),
     price: Number(item.unit_price || item.price || 0),
     lineExtensionAmount: Number(item.subtotal || item.lineExtensionAmount || 0),
     taxTotals: buildTaxTotalsForLine(item),

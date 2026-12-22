@@ -21,6 +21,7 @@
 // .vehicle_intake / .otp (ver getConsentSettings).
 
 const crypto = require('crypto');
+const { frontendBaseUrl } = require('../../utils/publicBaseUrl');
 const { Op } = require('sequelize');
 const { generateSecret, generateSync, verifySync } = require('otplib');
 const logger = require('../../config/logger');
@@ -237,7 +238,7 @@ function customerDisplayName(customer) {
 }
 
 function frontendUrl() {
-  return (process.env.FRONTEND_URL || 'https://tu-app.vercel.app').replace(/\/$/, '');
+  return frontendBaseUrl('https://tu-app.vercel.app');
 }
 
 function publicUrl(consent) {

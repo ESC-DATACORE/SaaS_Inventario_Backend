@@ -23,6 +23,7 @@ const { saleBalance } = require('../../utils/saleAmounts');
 const { taxLinesFromItems } = require('../taxService');
 const { loadContext, buildDianQrContent, DOC_TYPES, METHODS } = require('../sales/salePremiumPdfService');
 const { formatMeter, defaultMeterUnit } = require('../../constants/vehicleTypes');
+const { vehicleDetailsText } = require('../../utils/saleItemVehicle');
 
 const n = (v) => Number(v) || 0;
 const COP = (v) => new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(n(v));
@@ -126,6 +127,9 @@ async function buildSaleTicket(sale, tenant) {
       detail: [`${qty(q)} x ${COP(unit)}`, disc ? `Desc. ${disc}%` : null, taxTag, n(item.inc_rate) ? `INC ${n(item.inc_rate)}%` : null].filter(Boolean).join('  '),
       total: COP(item.total),
     });
+    // Moto vendida: marca, línea, modelo, chasis, motor, color, cilindraje.
+    const veh = vehicleDetailsText(item.vehicle_details, ' · ');
+    if (veh) blocks.push(text(veh, { size: 'sm' }));
   };
   for (const entry of groupComboLines(items)) {
     if (entry.type === 'line') pushItem(entry.item);

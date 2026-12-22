@@ -244,6 +244,10 @@ const WorkOrder = sequelize.define('WorkOrder', {
   bill_to_customer_id: { type: DataTypes.UUID, allowNull: true },
   // Número de reclamación de la garantía (opcional). Va en la remisión y en la factura.
   warranty_claim_number: { type: DataTypes.STRING(60), allowNull: true },
+  // Cobro dividido (migración 2026122101): remisión a nombre del tercero con
+  // las líneas que él paga; sale_id queda con el documento del cliente. NULL
+  // si la OT salió en un solo documento.
+  third_party_sale_id: { type: DataTypes.UUID, allowNull: true },
   bay_id: {
     type: DataTypes.UUID,
     allowNull: true,
