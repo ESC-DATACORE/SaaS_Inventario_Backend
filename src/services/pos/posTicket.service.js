@@ -457,4 +457,46 @@ async function findReceiptByPayment(tenantId, paymentId) {
   return Receipt.findOne({ where: { tenant_id: tenantId, payment_id: paymentId } });
 }
 
-module.exports = { buildSaleTicket, buildReceiptTicket, buildCashSessionTicket, findReceiptByPayment };
+// ── Comprobante de anticipo ───────────────────────────────────────────────────
+// r = loadAdvanceReceipt(...) de services/finance/customerAdvanceReceipt.service.js
+function buildAdvanceTicket(r) {
+  const { conceptOf } = require('../finance/customerAdvanceReceipt.service');
+  // r.tenant ya trae la dirección de la sede (tenantForBranch).
+  const blocks = headerBlocks(r.tenant);
+  blocks.push(SEP);
+  blocks.push(center('COMPROBANTE DE ANTICIPO', { bold: true, size: 'md' }));
+  blocks.push(center(r.number || '', { bold: true, size: 'lg' }));
+  blocks.push(center(r.dateLabel || dateTime(r.date), { size: 'sm' }));
+  if (r.status === 'voided') {
+    blocks.push(center('*** ANULADO ***', { bold: true, size: 'lg' }));
+    if (r.voidedReason) blocks.push(center(r.voidedReason, { size: 'sm' }));
+  }
+  blocks.push(SEP);
+  blocks.push(kv('Recibimos de', ''));
+  blocks.push(text(r.customerName, { bold: true }));
+  if (r.customerTaxId) blocks.push(text(`Doc. ${r.customerTaxId}`, { size: 'sm' }));
+  blocks.push(text(conceptOf(r), { size: 'sm' }));
+  if (r.note) blocks.push(text(`Nota: ${r.note}`, { size: 'sm' }));
+  blocks.push(SEP);
+  blocks.push(kv('Medio de pago', r.method));
+  if (r.bank) blocks.push(kv('Cuenta', r.bank, { size: 'sm' }));
+  blocks.push(kv('VALOR', COP(r.amount), { bold: true, size: 'xl' }));
+  blocks.push(text(`Son: ${r.amountWords}`, { size: 'sm' }));
+  if (r.status !== 'voided') {
+    blocks.push(SEP);
+    if (r.applied) blocks.push(kv('Aplicado a facturas', COP(r.applied)));
+    if (r.refunded) blocks.push(kv('Devuelto', COP(r.refunded)));
+    if (r.reassigned) blocks.push(kv('Reasignado', COP(r.reassigned)));
+    blocks.push(kv('Saldo a favor', COP(r.balance), { bold: true }));
+  }
+  blocks.push(text('Se descuenta de su factura cuando se le facture. Conserve este comprobante.', { size: 'sm', align: 'center' }));
+  blocks.push({ t: 'sign', labels: ['Firma del cliente', 'Recibido por'] });
+  return {
+    kind: 'advance',
+    title: `Anticipo ${r.number}`,
+    open_drawer: ['efectivo', 'cash'].includes(String(r.advance?.method || '').toLowerCase()),
+    blocks,
+  };
+}
+
+module.exports = { buildSaleTicket, buildReceiptTicket, buildCashSessionTicket, buildAdvanceTicket, findReceiptByPayment };

@@ -691,7 +691,28 @@ const reassignAdvance = async (req, res) => {
   }
 };
 
+// ── GET /customer-advances/:id/pdf — comprobante para el cliente ────────────
+const getAdvancePdf = async (req, res) => {
+  try {
+    const { loadAdvanceReceipt, generateAdvanceReceiptPdfBuffer } = require('../../services/finance/customerAdvanceReceipt.service');
+    const r = await loadAdvanceReceipt(req.tenant_id, req.params.id);
+    if (!r) return res.status(404).json({ success: false, message: 'Anticipo no encontrado' });
+    const pdf = await generateAdvanceReceiptPdfBuffer(r);
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `inline; filename="${r.number || 'anticipo'}.pdf"`,
+      'Content-Length': pdf.length,
+      'Cache-Control': 'no-store',
+    });
+    res.send(pdf);
+  } catch (error) {
+    logger.error('Error generando comprobante de anticipo:', error);
+    if (!res.headersSent) res.status(500).json({ success: false, message: 'Error generando el comprobante del anticipo' });
+  }
+};
+
 module.exports = {
+  getAdvancePdf,
   reassignAdvance,
   createAdvance,
   listAdvances,

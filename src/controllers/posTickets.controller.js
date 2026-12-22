@@ -1,7 +1,7 @@
 // backend/src/controllers/posTickets.controller.js
 // Tirillas para impresora POS (ver services/pos/posTicket.service.js).
 const { Sale, SaleItem, Customer, Product, Vehicle, Tenant, Receipt, CashSession, Branch, User } = require('../models');
-const { buildSaleTicket, buildReceiptTicket, buildCashSessionTicket, findReceiptByPayment } = require('../services/pos/posTicket.service');
+const { buildSaleTicket, buildReceiptTicket, buildCashSessionTicket, buildAdvanceTicket, findReceiptByPayment } = require('../services/pos/posTicket.service');
 const logger = require('../config/logger');
 
 const loadTenant = (req) => Tenant.findByPk(req.tenant_id || req.user.tenant_id);
@@ -67,4 +67,17 @@ const getCashSessionTicket = async (req, res) => {
   }
 };
 
-module.exports = { getSaleTicket, getReceiptTicket, getCashSessionTicket };
+// GET /api/pos-tickets/advance/:id   (comprobante de anticipo)
+const getAdvanceTicket = async (req, res) => {
+  try {
+    const { loadAdvanceReceipt } = require('../services/finance/customerAdvanceReceipt.service');
+    const r = await loadAdvanceReceipt(req.tenant_id || req.user.tenant_id, req.params.id);
+    if (!r) return res.status(404).json({ success: false, message: 'Anticipo no encontrado' });
+    res.json({ success: true, data: buildAdvanceTicket(r) });
+  } catch (error) {
+    logger.error('Error generando tirilla de anticipo:', error);
+    res.status(500).json({ success: false, message: 'Error generando la tirilla del anticipo' });
+  }
+};
+
+module.exports = { getSaleTicket, getReceiptTicket, getCashSessionTicket, getAdvanceTicket };

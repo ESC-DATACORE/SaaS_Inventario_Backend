@@ -11,6 +11,7 @@ const TREASURY_ROLES = ['admin', 'manager', 'accountant', 'accounting_assistant'
 router.get('/sale/:id', ctrl.getSaleTicket);
 router.get('/receipt/:id', checkRole(...TREASURY_ROLES), ctrl.getReceiptTicket);
 router.get('/payment/:paymentId', checkRole(...TREASURY_ROLES), ctrl.getReceiptTicket);
+router.get('/advance/:id', checkRole(...TREASURY_ROLES), ctrl.getAdvanceTicket);
 router.get('/cash-session/:id', checkRole(...TREASURY_ROLES), ctrl.getCashSessionTicket);
 
 module.exports = router;
