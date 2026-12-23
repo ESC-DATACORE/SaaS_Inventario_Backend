@@ -81,3 +81,32 @@ describe('cajas: esperado por caja', () => {
     jest.dontMock('../models');
   });
 });
+
+describe('cajas: venta de vehículos por categoría', () => {
+  const cats = {
+    motos: { id: 'motos', parent_id: null, is_vehicle: true },
+    scooters: { id: 'scooters', parent_id: 'motos', is_vehicle: false },
+    repuestos: { id: 'repuestos', parent_id: null, is_vehicle: false },
+  };
+  const load = (productCategory) => {
+    jest.resetModules();
+    jest.doMock('../models', () => ({
+      SaleItem: { findAll: async () => [{ id: 'i1', product_id: 'p1', vehicle_details: null, product: { product_type: 'simple' } }] },
+      Product: { findAll: async () => [{ id: 'p1', product_type: 'simple', category_id: productCategory }] },
+      Category: { findAll: async ({ where }) => [].concat(where.id).map((id) => cats[id]).filter(Boolean) },
+      WorkOrder: { count: async () => 0 },
+    }));
+    return require('../services/finance/cashBox.service');
+  };
+  afterEach(() => jest.dontMock('../models'));
+
+  test('producto normal de una categoría marcada como vehículos → vehiculos', async () => {
+    expect(await load('motos').saleConcept({ id: 's1' })).toBe('vehiculos');
+  });
+  test('subcategoría de una categoría de vehículos → vehiculos', async () => {
+    expect(await load('scooters').saleConcept({ id: 's1' })).toBe('vehiculos');
+  });
+  test('categoría normal → ventas', async () => {
+    expect(await load('repuestos').saleConcept({ id: 's1' })).toBe('ventas');
+  });
+});

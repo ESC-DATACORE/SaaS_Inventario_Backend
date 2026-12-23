@@ -71,6 +71,23 @@ async function resolveCashBoxId({ tenantId, branchId, method, concept, requested
 
 // Concepto de un cobro de venta: vehículos si la venta lleva un vehículo;
 // taller si la venta salió de una OT; si no, ventas de mostrador.
+/**
+ * ¿Alguna de estas categorías (o una de sus categorías padre) está marcada
+ * como de vehículos? Sube hasta 5 niveles.
+ */
+async function inVehicleCategory(categoryIds, transaction) {
+  const { Category } = require('../../models');
+  let ids = [...new Set((categoryIds || []).filter(Boolean))];
+  const seen = new Set();
+  for (let level = 0; ids.length && level < 5; level += 1) {
+    ids.forEach((id) => seen.add(id));
+    const cats = await Category.findAll({ where: { id: ids }, attributes: ['id', 'parent_id', 'is_vehicle'], transaction });
+    if (cats.some((c) => c.is_vehicle)) return true;
+    ids = [...new Set(cats.map((c) => c.parent_id).filter((id) => id && !seen.has(id)))];
+  }
+  return false;
+}
+
 async function saleConcept(sale, transaction) {
   if (!sale) return 'ventas';
   const models = require('../../models');
@@ -82,9 +99,11 @@ async function saleConcept(sale, transaction) {
   });
   let hasVehicle = items.some((i) => i.vehicle_details || i.product?.product_type === 'vehicle');
   if (!hasVehicle) {
-    const ids = items.filter((i) => i.product_id && !i.product).map((i) => i.product_id);
+    const ids = [...new Set(items.map((i) => i.product_id).filter(Boolean))];
     if (ids.length) {
-      hasVehicle = (await models.Product.count({ where: { id: ids, product_type: 'vehicle' }, transaction })) > 0;
+      const products = await models.Product.findAll({ where: { id: ids }, attributes: ['id', 'product_type', 'category_id'], transaction });
+      hasVehicle = products.some((p) => p.product_type === 'vehicle')
+        || await inVehicleCategory(products.map((p) => p.category_id), transaction);
     }
   }
   if (hasVehicle) return 'vehiculos';

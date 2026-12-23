@@ -128,7 +128,7 @@ const getCategoryById = async (req, res) => {
  */
 const createCategory = async (req, res) => {
   try {
-    const { name, description, parent_id, is_active = true, commission_category_id, retention_concept } = req.body;
+    const { name, description, parent_id, is_active = true, commission_category_id, retention_concept, is_vehicle } = req.body;
 
     // ✅ Validar autenticación
     if (!req.user) {
@@ -180,7 +180,8 @@ const createCategory = async (req, res) => {
       parent_id: parent_id || null,
       is_active,
       commission_category_id: commission_category_id || null,
-      retention_concept: retention_concept || null
+      retention_concept: retention_concept || null,
+      is_vehicle: !!is_vehicle
     });
 
     const newCategory = await Category.findOne({
@@ -213,7 +214,7 @@ const createCategory = async (req, res) => {
 const updateCategory = async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, description, parent_id, is_active, commission_category_id, retention_concept } = req.body;
+    const { name, description, parent_id, is_active, commission_category_id, retention_concept, is_vehicle } = req.body;
 
     // ✅ Validar autenticación
     if (!req.user) {
@@ -285,7 +286,8 @@ const updateCategory = async (req, res) => {
       parent_id: parent_id !== undefined ? parent_id : category.parent_id,
       is_active: is_active !== undefined ? is_active : category.is_active,
       commission_category_id: commission_category_id !== undefined ? (commission_category_id || null) : category.commission_category_id,
-      retention_concept: retention_concept !== undefined ? (retention_concept || null) : category.retention_concept
+      retention_concept: retention_concept !== undefined ? (retention_concept || null) : category.retention_concept,
+      is_vehicle: is_vehicle !== undefined ? !!is_vehicle : category.is_vehicle
     });
 
     // Al moverla de padre puede cambiar el margen que heredan sus productos.

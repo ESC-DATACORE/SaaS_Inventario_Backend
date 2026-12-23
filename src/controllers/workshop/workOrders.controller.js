@@ -1928,7 +1928,9 @@ const addItem = async (req, res) => {
       ...(stockWarnings.length > 0 ? { warnings: stockWarnings } : {}),
     });
   } catch (error) {
-    await transaction.rollback();
+    // El catch del ítem ya pudo cerrar la transacción antes de relanzar el
+    // error: un segundo rollback lanza y, sin nadie que lo atrape, tumba el proceso.
+    if (!transaction.finished) await transaction.rollback();
     logger.error('Error agregando ítem a OT:', error);
     res.status(500).json({ success: false, message: 'Error al agregar ítem' });
   }
@@ -2112,7 +2114,9 @@ const addCombo = async (req, res) => {
       ...(warnings.length > 0 ? { warnings } : {}),
     });
   } catch (error) {
-    await transaction.rollback();
+    // El catch del ítem ya pudo cerrar la transacción antes de relanzar el
+    // error: un segundo rollback lanza y, sin nadie que lo atrape, tumba el proceso.
+    if (!transaction.finished) await transaction.rollback();
     logger.error('Error agregando combo a OT:', error);
     res.status(500).json({ success: false, message: 'Error al agregar el combo' });
   }

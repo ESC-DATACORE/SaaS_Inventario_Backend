@@ -48,6 +48,13 @@ const Category = sequelize.define('Category', {
     type: DataTypes.BOOLEAN,
     defaultValue: true
   },
+  // Sus productos (y los de sus subcategorías) son vehículos: el efectivo de
+  // esas ventas va a la caja de "Venta de vehículos".
+  is_vehicle: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: false
+  },
   // Mapeo hacia la categoría de comisión de mano de obra (Frenos, Suspensión...)
   // -- ver plan-comisiones-tecnicos-por-sistema.md sección 2 y 4.1.
   commission_category_id: {
