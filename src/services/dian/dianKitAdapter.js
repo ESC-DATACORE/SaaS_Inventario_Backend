@@ -239,8 +239,21 @@ function invalidateKit(tenantId) {
 /**
  * Mapea los items de venta al formato dian-kit.
  */
+// Línea sin valor (revisión o mantenimiento gratis en una OT, cantidad 0):
+// la factura electrónica exige precio y cantidad > 0, y dian-kit la
+// rechazaba ("Too small: expected number to be >0") sin dejar enviar la
+// factura. No aporta a los totales, así que no va en el XML; sí sale en el PDF.
+function isZeroValueLine(item) {
+  const quantity = Number(item.quantity);
+  const price = Number(item.unit_price || item.price || 0);
+  const subtotal = Number(item.subtotal || item.lineExtensionAmount || 0);
+  return !(quantity > 0) || (!(price > 0) && !(subtotal > 0));
+}
+
 function mapLines(items) {
-  return items.map((item, idx) => ({
+  const valued = (items || []).filter((item) => !isZeroValueLine(item));
+  // Todo en cero: se deja igual para que la validación explique el problema.
+  return (valued.length ? valued : items).map((item, idx) => ({
     // Consecutivo de línea (1, 2, 3...). Antes iba el UUID del SaleItem y la
     // representación gráfica de la DIAN lo mostraba en la columna "Nro.".
     id: String(idx + 1),

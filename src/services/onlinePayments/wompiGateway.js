@@ -59,11 +59,20 @@ class WompiGateway {
     const key = auth === 'private' ? this.credentials.private_key : this.credentials.public_key;
     try {
       const res = await this.fetch(`${this.apiBase}${path}`, {
-        headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+        headers: { Authorization: `Bearer ${key}`, Accept: 'application/json', 'User-Agent': 'Pitbox/1.0 (+https://pitbox.com.co)' },
         signal: ctrl.signal,
       });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) throw new GatewayError(`Wompi respondió ${res.status}`, { httpStatus: res.status === 404 ? 404 : 502, code: 'WOMPI_API_ERROR' });
+      const text = await res.text().catch(() => '');
+      let body = {};
+      try { body = text ? JSON.parse(text) : {}; } catch { body = {}; }
+      if (!res.ok) {
+        // Lo que Wompi (o el firewall delante de su API) explica: un 403 de
+        // CloudFront/WAF llega en HTML, uno de Wompi trae error.type/reason.
+        const detail = body?.error?.reason || body?.error?.type || body?.message
+          || String(text).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+        require('../../config/logger').warn(`[wompi] ${this.apiBase}${path.split('?')[0]} → ${res.status} ${String(text).slice(0, 300)}`);
+        throw new GatewayError(`Wompi respondió ${res.status}${detail ? `: ${detail}` : ''}`, { httpStatus: res.status === 404 ? 404 : 502, code: 'WOMPI_API_ERROR' });
+      }
       return body;
     } catch (err) {
       if (err instanceof GatewayError) throw err;
