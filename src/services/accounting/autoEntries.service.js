@@ -715,6 +715,58 @@ const SALE_ACCOUNTS = { cashEvent: 'sale_cash_account', bankEvents: ['sale_bank_
 const EXPENSE_ACCOUNTS = { cashEvent: 'expense_cash_account', bankEvents: ['expense_bank_account', 'sale_bank_account'] };
 
 /**
+ * Corrección (o anulación) de un recibo cuyo cobro va DENTRO del asiento de
+ * la venta (pago al confirmar, `in_sale_entry`): ese asiento no se rehace, se
+ * le agrega un ajuste que saca el cobro viejo y pone el nuevo, y la
+ * diferencia vuelve a (o sale de) la cartera del cliente:
+ *   Crédito caja/banco viejo   por el valor viejo
+ *   Débito  caja/banco nuevo   por el valor nuevo (0 si se anula)
+ *   Débito/Crédito 1305        por la diferencia (tercero = cliente)
+ * Fecha: la del pago (el periodo ya se validó abierto).
+ */
+async function generateReceiptCorrectionEntry({ oldPayment, newPayment, sale, receiptNumber, reason }, tenantId, userId, options = {}) {
+  return safeAutoGenerate(async () => {
+    const t = await sequelize.transaction();
+    try {
+      const round = (v) => Math.round(Number(v || 0) * 100) / 100;
+      const oldAmount = round(oldPayment.amount);
+      const newAmount = newPayment ? round(newPayment.amount) : 0;
+      const oldAccount = await resolvePaymentAccount(tenantId, oldPayment, t, SALE_ACCOUNTS);
+      const newAccount = newAmount > 0 ? await resolvePaymentAccount(tenantId, newPayment, t, SALE_ACCOUNTS) : null;
+      if (oldAccount === newAccount && oldAmount === newAmount) { await t.rollback(); return null; }
+
+      const lines = [{ account_id: oldAccount, debit: 0, credit: oldAmount, description: `Reverso del cobro original ${receiptNumber}` }];
+      if (newAmount > 0) lines.push({ account_id: newAccount, debit: newAmount, credit: 0, description: `Cobro corregido ${receiptNumber}` });
+      const diff = round(oldAmount - newAmount);
+      if (diff !== 0) {
+        const receivable = await getMappedAccountId(tenantId, 'sale_receivable', t);
+        lines.push({
+          account_id: receivable,
+          debit: diff > 0 ? diff : 0,
+          credit: diff < 0 ? -diff : 0,
+          description: diff > 0 ? 'Saldo que vuelve a cartera por la corrección del recibo' : 'Reducción de cartera por la corrección del recibo',
+          third_party_id: sale.customer_id || null,
+        });
+      }
+      const entry = await createDraftEntry(tenantId, {
+        branchId: sale.branch_id,
+        entryDate: paymentEntryDate(oldPayment.date),
+        sourceType: 'adjustment',
+        sourceId: oldPayment.payment_id,
+        description: `${newAmount > 0 ? 'Corrección' : 'Anulación'} del recibo ${receiptNumber} (venta ${sale.sale_number || sale.id})${reason ? ` — ${reason}` : ''}`.slice(0, 500),
+        lines,
+        createdBy: userId,
+      }, t);
+      await t.commit();
+      return entry;
+    } catch (error) {
+      await t.rollback();
+      throw error;
+    }
+  }, `corrección del recibo ${receiptNumber}`, options);
+}
+
+/**
  * Asiento de un pago (o abono) a proveedor sobre una compra:
  *   Débito  2205 Proveedores (tercero = proveedor)
  *   Crédito 1105 Caja / 1110 Bancos
@@ -2377,6 +2429,7 @@ module.exports = {
   generateAdvanceRefundEntry,
   generateAdvanceReassignmentEntry,
   generateSaleRetentionEntry,
+  generateReceiptCorrectionEntry,
   generateDepreciationEntry,
   generateFixedAssetDisposalEntry,
   generateImpairmentEntry,

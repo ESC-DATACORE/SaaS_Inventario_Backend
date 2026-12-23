@@ -287,6 +287,8 @@ app.use('/api/webhooks/meta', metaWebhookRoutes);
 app.use('/api/webhooks/ensambladora/sync', ensambladoraSyncRoutes);
 // Impulsa (Auteco): Negocios y Actas por "Enviar a mi CRM" (token Bearer por empresa).
 app.use('/api/webhooks/impulsa', require('./routes/impulsaWebhook.routes'));
+// Wompi: evento transaction.updated por empresa (checksum con su secreto de eventos).
+app.post('/api/webhooks/wompi/:tenantSlug', (req, res) => require('./controllers/finance/onlinePayments.controller').webhook(req, res));
 
 // ── Anuncios (sin tenant) ──
 app.use('/api/announcements', authMiddleware, announcementsRoutes);
@@ -387,6 +389,8 @@ app.use('/api/cash-sessions',                  authMiddleware, tenantMiddleware,
 // Cajas por sede (caja general, menor, motos…): sin exigir Tesorería, el
 // efectivo de ventas y gastos se reparte por caja también sin cuadre.
 app.use('/api/cash-boxes',                     authMiddleware, tenantMiddleware, branchMiddleware, cashBoxesRoutes);
+// Pagos en línea (Wompi): configuración y enlace de pago de una venta.
+app.use('/api/online-payments',                authMiddleware, tenantMiddleware, branchMiddleware, require('./routes/onlinePayments.routes'));
 app.use('/api/receipts',                       authMiddleware, tenantMiddleware, branchMiddleware, requireModule('treasury'), receiptsRoutes);
 app.use('/api/pos-tickets',                    authMiddleware, tenantMiddleware, branchMiddleware, posTicketsRoutes);
 app.use('/api/customer-advances',              authMiddleware, tenantMiddleware, branchMiddleware, requireModule('receivables'), customerAdvancesRoutes);

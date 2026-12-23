@@ -570,6 +570,99 @@ const voidAdvance = async (req, res) => {
   }
 };
 
+// ── PUT /customer-advances/:id — corregir valor, medio, banco o caja ─────────
+// Solo administrador (checkRole en la ruta). Conserva el número ANT-; solo
+// mientras el anticipo no se haya usado (sin aplicaciones, devoluciones ni
+// reasignaciones). El asiento de recepción se reversa y se genera de nuevo.
+const updateAdvance = async (req, res) => {
+  const transaction = await sequelize.transaction();
+  let advance;
+  let before;
+  const tenant_id = req.tenant_id || req.user?.tenant_id;
+  const user_id = req.user_id || req.user?.id;
+  const reason = String(req.body?.reason || '').trim();
+  try {
+    const { amount, method, bank_account_id, cash_box_id } = req.body || {};
+    if (!reason) {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: 'El motivo es obligatorio' });
+    }
+    advance = await CustomerAdvance.findOne({ where: { id: req.params.id, tenant_id }, lock: transaction.LOCK.UPDATE, transaction });
+    if (!advance) {
+      await transaction.rollback();
+      return res.status(404).json({ success: false, message: 'Anticipo no encontrado' });
+    }
+    const blocked =
+      (advance.status !== 'active' && 'Solo se puede corregir un anticipo activo.')
+      || (advance.work_order_id && 'Este anticipo viene de abonos de una orden de trabajo: no se corrige aquí.')
+      || (advance.customer_return_id && 'Este saldo a favor viene de una devolución: no se corrige aquí.')
+      || (advance.reassigned_from_id && 'Este anticipo proviene de una reasignación: no se corrige aquí.')
+      || (parseFloat(advance.applied_amount) > 0 && 'El anticipo ya tiene aplicaciones: revísalas primero.')
+      || (parseFloat(advance.refunded_amount) > 0 && 'El anticipo ya tiene devoluciones registradas.')
+      || (parseFloat(advance.reassigned_amount || 0) > 0 && 'Parte del anticipo se reasignó a otro cliente.');
+    if (blocked) {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: blocked });
+    }
+    const { assertPeriodOpen } = require('../../services/accounting/journalEntry.service');
+    await assertPeriodOpen(tenant_id, advance.received_date, transaction);
+
+    const value = Math.round(parseFloat(amount ?? advance.amount) * 100) / 100;
+    if (!(value > 0)) {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: 'El valor debe ser mayor a 0' });
+    }
+    const { advanceMethodLabel } = require('../../services/finance/customerAdvance.service');
+    const methodLabel = advanceMethodLabel(method || advance.method);
+    const bankId = await resolveSelectedBankAccountId(tenant_id, bank_account_id || null, methodLabel, transaction);
+    const { resolveCashBoxId } = require('../../services/finance/cashBox.service');
+    const boxId = await resolveCashBoxId({ tenantId: tenant_id, branchId: advance.branch_id, method: methodLabel, concept: 'anticipos', requestedId: cash_box_id || null, transaction });
+
+    before = { amount: Number(advance.amount), method: advance.method, bank_account_id: advance.bank_account_id || null, cash_box_id: advance.cash_box_id || null };
+    const after = { amount: value, method: methodLabel, bank_account_id: bankId, cash_box_id: boxId };
+    if (JSON.stringify(before) === JSON.stringify(after)) {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: 'No hay cambios para guardar' });
+    }
+    await advance.update({ ...after, balance: value }, { transaction });
+    await transaction.commit();
+    await audit({ tenant_id, user_id, action: 'customer_advance.edit', entity: 'customer_advance', entity_id: advance.id, changes: { reason, before, after }, req });
+  } catch (error) {
+    if (transaction && !transaction.finished) await transaction.rollback();
+    if (error.status === 400) return res.status(400).json({ success: false, message: error.message });
+    logger.error('Error corrigiendo anticipo:', error);
+    return res.status(500).json({ success: false, message: 'Error corrigiendo el anticipo' });
+  }
+
+  // Asiento: reversar el de recepción y generarlo con los datos nuevos.
+  let warning = null;
+  try {
+    const { Op } = require('sequelize');
+    const { JournalEntry } = require('../../models');
+    const { reverseEntry } = require('../../services/accounting/journalEntry.service');
+    const live = await JournalEntry.findAll({
+      where: { tenant_id, source_type: 'customer_advance', source_id: advance.id, status: { [Op.ne]: 'voided' }, reversed_by_entry_id: null },
+    });
+    for (const entry of live) {
+      const t = await sequelize.transaction();
+      try {
+        await reverseEntry(entry.id, tenant_id, user_id, `Corrección del anticipo ${advance.advance_number} — ${reason}`.slice(0, 250), t);
+        await t.commit();
+      } catch (err) {
+        await t.rollback();
+        throw err;
+      }
+    }
+    const { generateAdvanceEntry } = require('../../services/accounting/autoEntries.service');
+    await generateAdvanceEntry(advance, tenant_id, user_id, { rethrow: true });
+  } catch (err) {
+    logger.warn(`[accounting] Corrección del anticipo ${advance.advance_number}: ${err.message}`);
+    warning = `El anticipo se corrigió, pero el asiento no: ${err.message}. Revísalo en Contabilidad.`;
+  }
+
+  res.json({ success: true, message: `Anticipo ${advance.advance_number} corregido`, data: advance, warning });
+};
+
 // ── POST /customer-advances/:id/reassign — reasignar saldo a otro cliente ────
 // Solo contabilidad (checkRole en la ruta). Mueve todo o parte del SALDO
 // disponible a un anticipo nuevo del cliente destino; lo ya aplicado o
@@ -726,4 +819,5 @@ module.exports = {
   applyAdvanceToSale,
   refundAdvance,
   voidAdvance,
+  updateAdvance,
 };

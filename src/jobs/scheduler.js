@@ -34,6 +34,23 @@ const DEFAULT_LEASE_TTL_MS = 60 * 60 * 1000;
 
 const JOBS = [
   {
+    // Pagos en línea (Wompi): si un aviso (webhook) se perdió, consulta a
+    // Wompi los intentos pendientes (2 min – 72 h) y aplica el resultado por el
+    // mismo camino. Cada 10 min solo si este proceso abrió un checkout hace
+    // menos de 72 h (no despierta Neon en vano); la corrida diaria cubre el resto.
+    name: 'wompi-reconciliation',
+    schedule: '*/10 * * * *',
+    shouldRun: () => require('../services/onlinePayments/onlinePayment.service').hasRecentCheckout(),
+    leaseTtlMs: 9 * 60 * 1000,
+    run: async () => require('../services/onlinePayments/onlinePayment.service').runReconciliation(),
+  },
+  {
+    name: 'wompi-reconciliation-daily',
+    schedule: '35 7 * * *', // 7:35am hora Colombia
+    leaseTtlMs: 30 * 60 * 1000,
+    run: async () => require('../services/onlinePayments/onlinePayment.service').runReconciliation(),
+  },
+  {
     name: 'vehicle-reminders',
     schedule: '0 8 * * *', // 8:00am hora Colombia -- se interpreta en America/Bogota (ver timezone abajo)
     run: async () => {

@@ -7,5 +7,8 @@ const ctrl = require('../controllers/finance/receipts.controller');
 router.get('/', checkRole('admin', 'manager', 'accountant', 'seller'), ctrl.listReceipts);
 router.get('/:id', checkRole('admin', 'manager', 'accountant', 'seller'), ctrl.getReceiptById);
 router.get('/:id/pdf', checkRole('admin', 'manager', 'accountant', 'seller'), ctrl.getReceiptPdf);
+// Corregir / anular: solo administrador.
+router.put('/:id', checkRole('admin'), ctrl.updateReceipt);
+router.post('/:id/void', checkRole('admin'), ctrl.voidReceipt);
 
 module.exports = router;

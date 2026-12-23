@@ -88,6 +88,8 @@ const TenantMercadoPagoConfig = require('./payments/TenantMercadoPagoConfig');
 const NcfConfig = require('./payments/NcfConfig');
 const MetaConfig = require('./payments/MetaConfig');
 const TenantMetaConfig = require('./payments/TenantMetaConfig');
+const PaymentProvider = require('./payments/PaymentProvider');
+const PaymentGatewayTransaction = require('./payments/PaymentGatewayTransaction');
 
 // ✅ NUEVO - Sistema de Anuncios
 const Announcement = require('./Announcement');
@@ -1396,6 +1398,8 @@ module.exports = {
   CashSession,
   Receipt,
   CashBox,
+  PaymentProvider,
+  PaymentGatewayTransaction,
   CustomerAdvance,
   CustomerAdvanceApplication,
   CustomerAdvanceAlert,

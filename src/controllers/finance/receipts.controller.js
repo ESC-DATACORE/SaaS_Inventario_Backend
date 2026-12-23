@@ -58,15 +58,29 @@ const getReceiptById = async (req, res) => {
 
     const [journalEntry, cashSession] = await Promise.all([
       JournalEntry.findOne({
-        where: { tenant_id, source_type: 'payment', source_id: receipt.payment_id },
+        where: { tenant_id, source_type: ['payment', 'work_order_payment'], source_id: receipt.payment_id, status: { [Op.ne]: 'voided' } },
         attributes: ['id', 'entry_number', 'status'],
+        order: [['created_at', 'DESC']],
       }),
       receipt.cash_session_id
         ? CashSession.findByPk(receipt.cash_session_id, { attributes: ['id', 'session_date', 'status'] })
         : null,
     ]);
 
-    res.json({ success: true, data: { ...receipt.toJSON(), journal_entry: journalEntry, cash_session: cashSession } });
+    // Cuenta bancaria del pago (vive en payment_history), para editar el recibo.
+    const Model = receipt.source_type === 'work_order' ? WorkOrder : Sale;
+    const doc = await Model.findOne({ where: { id: receipt.source_id, tenant_id }, attributes: ['payment_history'] });
+    const payment = (doc?.payment_history || []).find((p) => p.payment_id === receipt.payment_id) || null;
+
+    res.json({
+      success: true,
+      data: {
+        ...receipt.toJSON(),
+        bank_account_id: payment?.bank_account_id || null,
+        journal_entry: journalEntry,
+        cash_session: cashSession,
+      },
+    });
   } catch (error) {
     console.error('Error obteniendo recibo:', error);
     res.status(500).json({ success: false, message: 'Error obteniendo recibo' });
@@ -130,4 +144,43 @@ const getReceiptPdf = async (req, res) => {
   }
 };
 
-module.exports = { listReceipts, getReceiptById, getReceiptPdf };
+// PUT /api/receipts/:id — corregir valor, medio de pago, banco o caja (solo admin).
+// POST /api/receipts/:id/void — anular el recibo y su pago (solo admin).
+const correct = (action) => async (req, res) => {
+  try {
+    const { correctReceipt } = require('../../services/finance/receiptCorrection.service');
+    const { amount, method, bank_account_id, cash_box_id, reason } = req.body || {};
+    const result = await correctReceipt({
+      tenantId: req.user.tenant_id,
+      receiptId: req.params.id,
+      userId: req.user.id,
+      action,
+      changes: { amount: amount != null && amount !== '' ? Number(amount) : undefined, method, bank_account_id, cash_box_id },
+      reason,
+    });
+    await require('../../utils/audit')({
+      tenant_id: req.user.tenant_id,
+      user_id: req.user.id,
+      action: action === 'void' ? 'receipt.void' : 'receipt.edit',
+      entity: 'receipt',
+      entity_id: req.params.id,
+      changes: result.correction,
+      req,
+    });
+    res.json({
+      success: true,
+      message: action === 'void' ? `Recibo ${result.receipt.receipt_number} anulado` : `Recibo ${result.receipt.receipt_number} corregido`,
+      data: result.receipt,
+      accounting: result.accounting,
+      warning: result.accounting.ok ? null : result.accounting.message,
+    });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ success: false, message: error.message });
+    console.error('Error corrigiendo recibo:', error);
+    res.status(500).json({ success: false, message: 'Error corrigiendo el recibo' });
+  }
+};
+const updateReceipt = correct('edit');
+const voidReceipt = correct('void');
+
+module.exports = { listReceipts, getReceiptById, getReceiptPdf, updateReceipt, voidReceipt };

@@ -89,6 +89,11 @@ const PACK = [
     body: 'Hola {{1}}, te enviamos tu {{2}} número {{3}} por un total de {{4}}. Puedes consultar y descargar el documento en el siguiente enlace.',
     example: ['Laura', 'factura electrónica', 'FE-1050', '$ 350.000'], button: 'Ver documento',
   },
+  {
+    key: 'sale_payment_link', target: { event: 'sale_payment_link' }, name: 'pitbox_enlace_pago',
+    body: 'Hola {{1}}, puedes pagar en línea tu documento {{2}}. Saldo pendiente: {{3}}. Paga con tarjeta, PSE o Nequi en el siguiente enlace.',
+    example: ['Laura', 'FE-1050', '$ 350.000'], button: 'Pagar',
+  },
   // ── Consultorio oftálmico
   {
     key: 'oc_appointment_confirmacion', target: { event: 'oc_appointment_confirmacion' }, name: 'pitbox_consulta_confirmada',

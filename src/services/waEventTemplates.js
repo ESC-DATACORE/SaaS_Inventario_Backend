@@ -68,6 +68,15 @@ const EVENTS = Object.freeze({
     bodyVars: ['nombre del cliente', 'tipo de documento', 'número del documento', 'total'],
     path: '/documento/',
   },
+  // Pagos en línea (Wompi): enlace /pagar/:token. Sin esta plantilla se usa
+  // la de factura o remisión (su página tiene el botón Pagar en línea).
+  sale_payment_link: {
+    group: 'Ventas',
+    module: 'sales',
+    label: 'Enlace de pago en línea',
+    bodyVars: ['nombre del cliente', 'número del documento', 'saldo a pagar'],
+    path: '/pagar/',
+  },
   appointment_confirmacion: { group: 'Citas', module: 'workshop', label: 'Cita confirmada', bodyVars: APPOINTMENT_VARS, path: null },
   appointment_recordatorio: { group: 'Citas', module: 'workshop', label: 'Recordatorio de cita', bodyVars: APPOINTMENT_VARS, path: null },
   appointment_reagendamiento: { group: 'Citas', module: 'workshop', label: 'Cita reagendada', bodyVars: APPOINTMENT_VARS, path: null },

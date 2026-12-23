@@ -83,6 +83,13 @@ const Receipt = sequelize.define('Receipt', {
     type: DataTypes.TEXT,
     allowNull: true,
   },
+  // Correcciones/anulación por el administrador (migración 2026122304,
+  // services/finance/receiptCorrection.service.js).
+  correction_history: {
+    type: DataTypes.JSONB,
+    allowNull: false,
+    defaultValue: [],
+  },
   created_by: {
     type: DataTypes.UUID,
     allowNull: true,

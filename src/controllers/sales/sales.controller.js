@@ -2771,7 +2771,10 @@ const sendWhatsApp = async (req, res) => {
     if (isQuote) {
       caption = `Hola! Aquí tienes tu ${docLabel} *${sale.sale_number}* de *${tenant.company_name}*.\nTotal: *${total}*\n\n📄 Revisa y aprueba tu cotización aquí:\n${documentUrl}\n\nCualquier duda estamos a tu servicio. 😊`;
     } else {
-      caption = `Hola! Aquí tienes tu ${docLabel} *${sale.sale_number}* de *${tenant.company_name}*.\nTotal: *${total}*\n\n📄 Consulta tu documento aquí:\n${documentUrl}\n\nCualquier duda estamos a tu servicio. 😊`;
+      // Pago en línea (Wompi): si la empresa cobra en línea y queda saldo, va el enlace.
+      const payUrl = await require('../../services/onlinePayments/onlinePayment.service').payUrlIfPayable(sale);
+      const payLine = payUrl ? `\n\n💳 Paga en línea (tarjeta, PSE, Nequi):\n${payUrl}` : '';
+      caption = `Hola! Aquí tienes tu ${docLabel} *${sale.sale_number}* de *${tenant.company_name}*.\nTotal: *${total}*\n\n📄 Consulta tu documento aquí:\n${documentUrl}${payLine}\n\nCualquier duda estamos a tu servicio. 😊`;
     }
     const name = greetingName(sale.customer);
     const template = isQuote
@@ -2877,9 +2880,13 @@ async function getPublicSaleBody(saleId, req, res) {
     await sale.update({ quote_status: 'vencida' });
   }
 
+  // Pago en línea (Wompi): botón "Pagar en línea" si la empresa cobra en línea y hay saldo.
+  const onlinePayUrl = await require('../../services/onlinePayments/onlinePayment.service').payUrlIfPayable(sale);
+
   res.json({
     success: true,
     data: {
+      online_pay_url: onlinePayUrl,
       sale_number: sale.sale_number,
       document_type: sale.document_type,
       status: sale.status,

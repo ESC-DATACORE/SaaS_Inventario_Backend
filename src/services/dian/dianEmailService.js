@@ -26,7 +26,21 @@ const DOC_LABELS = {
   nota_debito: 'la nota débito electrónica',
 };
 
-function buildEmailHtml(sale, tenant) {
+const money = (n) => `$${Number(n || 0).toLocaleString('es-CO', { maximumFractionDigits: 2 })}`;
+
+/** Bloque "Pagar en línea" (Wompi) cuando la empresa cobra en línea y queda saldo. */
+function payBlockHtml(pay) {
+  if (!pay?.url) return '';
+  return `
+    <div style="margin:20px 0;padding:16px;border:1px solid #dbeafe;background:#eff6ff;border-radius:8px">
+      <p style="margin:0 0 8px">Saldo por pagar: <strong>${money(pay.balance)}</strong></p>
+      <p style="margin:0 0 12px">Puede pagarlo en línea con tarjeta, PSE o Nequi:</p>
+      <a href="${pay.url}" style="display:inline-block;padding:10px 18px;background:#2563eb;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:bold">Pagar en línea</a>
+      <p style="margin:12px 0 0;font-size:12px;color:#555">Si el botón no abre, copie este enlace: ${pay.url}</p>
+    </div>`;
+}
+
+function buildEmailHtml(sale, tenant, pay = null) {
   const empresa = tenant.dian_config?.company_name || tenant.company_name || 'Facturación electrónica';
   const docLabel = DOC_LABELS[sale.document_type] || 'el documento electrónico';
   const hashLabel = sale.document_type === 'factura' ? 'CUFE' : 'CUDE';
@@ -35,7 +49,7 @@ function buildEmailHtml(sale, tenant) {
     <p>Adjunto encontrará ${docLabel} <strong>${sale.dian_invoice_number}</strong>,
        aceptada por la DIAN, junto con su archivo XML.</p>
     <p><strong>${hashLabel}:</strong> ${sale.cufe}</p>
-    <p>Puede validar este documento en el portal de la DIAN usando el ${hashLabel} anterior.</p>
+    <p>Puede validar este documento en el portal de la DIAN usando el ${hashLabel} anterior.</p>${payBlockHtml(pay)}
     <hr>
     <p><small>${empresa}</small></p>
   `;
@@ -85,7 +99,19 @@ async function sendElectronicInvoiceEmail(sale, tenant, signedXml) {
 
   const subjectPrefix = { factura: 'Factura electrónica', nota_credito: 'Nota crédito electrónica', nota_debito: 'Nota débito electrónica' }[sale.document_type] || 'Documento electrónico';
   const subject = `${subjectPrefix} ${sale.dian_invoice_number}`;
-  const html = buildEmailHtml(sale, tenant);
+  // Pago en línea (Wompi): solo facturas con saldo de empresas que cobran en línea.
+  // Nunca bloquea el envío de la factura: si algo falla, el correo sale sin el enlace.
+  let pay = null;
+  if (sale.document_type === 'factura') {
+    try {
+      const online = require('../onlinePayments/onlinePayment.service');
+      const url = await online.payUrlIfPayable(sale);
+      if (url) pay = { url, balance: (await online.payableBalance(sale)).amount };
+    } catch (err) {
+      logger.warn(`[DIAN] ${sale.dian_invoice_number}: sin enlace de pago en línea (${err.message})`);
+    }
+  }
+  const html = buildEmailHtml(sale, tenant, pay);
 
   const results = [];
   for (const email of recipients) {
@@ -120,4 +146,4 @@ async function sendElectronicInvoiceEmail(sale, tenant, signedXml) {
   return { sent: sentCount > 0, recipients: results };
 }
 
-module.exports = { sendElectronicInvoiceEmail, resolveRecipients };
+module.exports = { sendElectronicInvoiceEmail, resolveRecipients, buildEmailHtml };

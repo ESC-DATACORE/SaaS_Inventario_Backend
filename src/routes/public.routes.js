@@ -149,4 +149,10 @@ router.post('/solar/:slug/bill', solarOcrLimiter, solarBillUpload.single('file')
 router.get('/blog', getPublicPosts);
 router.get('/blog/:slug', getPublicPostBySlug);
 
+// Pago en línea (Wompi) del saldo de una factura o remisión: /pagar/:token.
+const onlinePay = require('../controllers/finance/onlinePayments.controller');
+router.get('/pay/:token', vehiclePortalLimiter, onlinePay.publicInfo);
+router.post('/pay/:token/checkout', quoteResponseLimiter, onlinePay.publicCheckout);
+router.post('/pay/:token/result', vehiclePortalLimiter, onlinePay.publicResult);
+
 module.exports = router;
