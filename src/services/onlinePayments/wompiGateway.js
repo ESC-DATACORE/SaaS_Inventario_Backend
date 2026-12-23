@@ -46,11 +46,46 @@ class WompiGateway {
     this.credentials = credentials || {};
     this.testMode = !!testMode;
     this.fetch = fetchImpl || ((...a) => fetch(...a));
+    // Con un fetch inyectado (pruebas) nunca se sale por el servicio local.
+    this.useProxy = !fetchImpl;
     this.timeoutMs = timeoutMs;
   }
 
   get providerCode() { return 'wompi'; }
   get apiBase() { return this.testMode ? SANDBOX_API : PRODUCTION_API; }
+
+  /**
+   * El firewall de Wompi (CloudFront) bloquea las IP de Railway ("Request
+   * blocked", 403). Como con la DIAN, si hay WOMPI_SERVICE_URL (o, si no,
+   * DIAN_SERVICE_URL) la consulta sale por dian-service (/api/wompi/forward),
+   * que corre en un equipo con IP permitida. Sin esas variables (desarrollo
+   * local, pruebas con fetchImpl) se llama directo.
+   */
+  async _send(path, key, signal) {
+    const headers = { Authorization: `Bearer ${key}`, Accept: 'application/json', 'User-Agent': 'Pitbox/1.0' };
+    const { parseServiceUrls, callWithFailover } = require('../../utils/serviceUrls');
+    const urls = this.useProxy ? parseServiceUrls(process.env.WOMPI_SERVICE_URL || process.env.DIAN_SERVICE_URL) : [];
+    if (!urls.length) {
+      const res = await this.fetch(`${this.apiBase}${path}`, { headers, signal });
+      return { status: res.status, text: await res.text().catch(() => '') };
+    }
+    const apiKey = process.env.DIAN_API_KEY || 'pitbox-dian-2026';
+    return callWithFailover(urls, async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/wompi/forward`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
+        body: JSON.stringify({ environment: this.testMode ? 'sandbox' : 'production', path, authorization: headers.Authorization }),
+        signal,
+      });
+      if (res.status === 404) throw new GatewayError('El servicio local (dian-service) está desactualizado: falta /api/wompi/forward. Actualícelo y reinícielo.', { httpStatus: 502, code: 'WOMPI_PROXY_OUTDATED' });
+      if (!res.ok) {
+        const t = await res.text().catch(() => '');
+        throw new GatewayError(`El servicio local (dian-service) no pudo consultar Wompi (HTTP ${res.status}): ${t.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160)}`, { httpStatus: 502, code: 'WOMPI_PROXY_ERROR' });
+      }
+      const data = await res.json();
+      return { status: Number(data.statusCode), text: String(data.body || '') };
+    }, require('../../config/logger'));
+  }
 
   /** GET a la API. auth 'public' (comercio, transacción por id) o 'private' (búsqueda por referencia). */
   async _request(path, { auth = 'public' } = {}) {
@@ -58,11 +93,9 @@ class WompiGateway {
     const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
     const key = auth === 'private' ? this.credentials.private_key : this.credentials.public_key;
     try {
-      const res = await this.fetch(`${this.apiBase}${path}`, {
-        headers: { Authorization: `Bearer ${key}`, Accept: 'application/json', 'User-Agent': 'Pitbox/1.0 (+https://pitbox.com.co)' },
-        signal: ctrl.signal,
-      });
-      const text = await res.text().catch(() => '');
+      const sent = await this._send(path, key, ctrl.signal);
+      const res = { ok: sent.status >= 200 && sent.status < 300, status: sent.status };
+      const text = sent.text;
       let body = {};
       try { body = text ? JSON.parse(text) : {}; } catch { body = {}; }
       if (!res.ok) {
