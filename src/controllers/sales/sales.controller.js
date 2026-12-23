@@ -1300,7 +1300,7 @@ const confirm = async (req, res) => {
     const { id } = req.params;
     const tenantId = req.tenant_id;
     const userId = req.user_id || req.user?.id;
-    const { payment_method, paid_amount, document_type, bank_account_id, payment_splits, credit_days, advance_amount, excess_advance_amount, cash_box_id } = req.body;
+    const { payment_method, paid_amount, document_type, bank_account_id, payment_splits, credit_days, advance_amount, excess_advance_amount, cash_box_id, online_payment } = req.body;
 
     if (!payment_method) {
       return res.status(400).json({ success: false, message: 'Debe especificar el método de pago' });
@@ -1424,7 +1424,15 @@ const confirm = async (req, res) => {
     // payment_method === 'credito', valor que la UI nunca envía: el crédito
     // es "lo que queda sin pagar al confirmar", con cualquier medio. Cliente
     // sin cupo (credit_limit vacío o 0) = crédito sin tope.
-    if (finalDocType !== 'cotizacion') {
+    // "Pago en línea": el saldo queda para que el cliente lo pague con el
+    // enlace de Wompi, no es un crédito real -- no aplica el bloqueo de
+    // CONSUMIDOR FINAL ni el cupo. Solo si la empresa tiene Wompi activo.
+    const onlinePending = !!online_payment && finalDocType !== 'cotizacion'
+      && await require('../../services/onlinePayments/onlinePayment.service').isOnlinePaymentAvailable(tenantId);
+    if (online_payment && !onlinePending && finalDocType !== 'cotizacion') {
+      return res.status(400).json({ success: false, message: 'Los pagos en línea no están activos para esta empresa. Configúralos en Ajustes → Pagos en línea (Wompi).' });
+    }
+    if (finalDocType !== 'cotizacion' && !onlinePending) {
       const settledNow = (splits
         ? splits.reduce((sum, sp) => sum + sp.amount, 0)
         : (paid_amount !== undefined ? parseFloat(paid_amount) || 0 : parseFloat(sale.total_amount)))

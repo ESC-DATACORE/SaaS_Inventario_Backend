@@ -67,6 +67,11 @@ exports.testConnection = async (req, res) => {
 // ──────────────────────────────────────────────────── enlace de una venta
 
 /** GET /online-payments/sales/:id — ¿se puede pagar en línea?, enlace e intentos. */
+/** GET /online-payments/status — ¿la empresa cobra en línea? (cualquier rol: el modal de confirmar lo usa). */
+exports.status = async (req, res) => {
+  res.json({ success: true, data: { available: await svc.isOnlinePaymentAvailable(req.tenant_id) } });
+};
+
 exports.saleInfo = async (req, res) => {
   try {
     const { Sale, PaymentGatewayTransaction } = require('../../models');

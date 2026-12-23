@@ -13,6 +13,7 @@ router.patch('/config/active', checkRole('admin'), ctrl.setActive);
 router.post('/config/test', checkRole('admin'), ctrl.testConnection);
 router.delete('/config', checkRole('admin'), ctrl.deleteConfig);
 
+router.get('/status', ctrl.status);
 router.get('/sales/:id', ctrl.saleInfo);
 router.post('/sales/:id/whatsapp', ctrl.sendSaleLinkWhatsApp);
 
