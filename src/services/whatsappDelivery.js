@@ -15,6 +15,25 @@ const FALLBACK = Object.freeze({
   ERROR: 'error',
 });
 
+// Lo que Meta dice cuando rechaza el envío: "(#131042) Business eligibility
+// payment issue". Sin esto el log solo dice "status code 400".
+function metaErrorDetail(err) {
+  const e = err?.response?.data?.error;
+  if (!e) return null;
+  const code = e.code ? `(#${e.code}${e.error_subcode ? `/${e.error_subcode}` : ''}) ` : '';
+  const extra = e.error_data?.details && e.error_data.details !== e.message ? ` -- ${e.error_data.details}` : '';
+  return `${code}${e.error_user_msg || e.message || ''}${extra}`.trim() || null;
+}
+
+async function rememberMetaError(waCloud, tenantId, detail) {
+  try {
+    const config = await waCloud.getOrCreateTenantWaConfig(tenantId);
+    await config.update({ last_error: `Envío rechazado por Meta: ${detail}`.slice(0, 500) });
+  } catch (e) {
+    logger.warn(`[WhatsApp] tenant=${tenantId} no se pudo guardar el error de Meta: ${e.message}`);
+  }
+}
+
 function fallbackReasonOf(err) {
   if (err.code === 'WA_WINDOW_CLOSED') return FALLBACK.WINDOW_CLOSED;
   if (err.code === 'WA_NOT_CONNECTED') return FALLBACK.NOT_CONNECTED;
@@ -57,6 +76,7 @@ async function deliverWhatsApp({
   // arrastrar los modelos de WhatsApp al importarse.
   const waCloud = require('./whatsappCloud.service');
   let reason = FALLBACK.NOT_CONNECTED;
+  let detail = null;
   let wa = status;
   if (!wa) {
     try {
@@ -68,8 +88,10 @@ async function deliverWhatsApp({
     }
   }
   if (wa.operational) {
+    const useTemplate = Boolean(template?.name && !wa.demo_mode);
+    const sendText = () => waCloud.sendTextFromTenant({ tenantId, to: phone, body, userId, source });
     try {
-      const sent = template?.name && !wa.demo_mode
+      const sent = useTemplate
         ? await waCloud.sendTemplateFromTenant({
           tenantId,
           to: phone,
@@ -79,14 +101,35 @@ async function deliverWhatsApp({
           userId,
           source,
         })
-        : await waCloud.sendTextFromTenant({ tenantId, to: phone, body, userId, source });
+        : await sendText();
       return { channel: 'cloud_api', conversation_id: sent.conversation_id, phone };
     } catch (err) {
+      let failure = err;
+      detail = metaErrorDetail(err);
       reason = fallbackReasonOf(err);
-      logger.warn(`[WhatsApp] tenant=${tenantId} no salió por Cloud API (${reason}): ${err.message}`);
+      logger.warn(`[WhatsApp] tenant=${tenantId} no salió por Cloud API (${reason})${useTemplate ? ` con la plantilla ${template.name}` : ''}: ${detail || err.message}`);
+      if (detail) await rememberMetaError(waCloud, tenantId, detail);
+      // Plantilla rechazada: si el cliente escribió en las últimas 24 h, el
+      // mismo mensaje sale como texto (no necesita plantilla ni se cobra).
+      if (useTemplate) {
+        try {
+          const sent = await sendText();
+          logger.info(`[WhatsApp] tenant=${tenantId} salió como texto tras fallar la plantilla ${template.name}`);
+          return { channel: 'cloud_api', conversation_id: sent.conversation_id, phone };
+        } catch (textErr) {
+          // Ventana cerrada: el motivo útil sigue siendo el rechazo de la plantilla.
+          if (textErr.code !== 'WA_WINDOW_CLOSED') {
+            failure = textErr;
+            reason = fallbackReasonOf(textErr);
+            detail = metaErrorDetail(textErr) || detail;
+            logger.warn(`[WhatsApp] tenant=${tenantId} tampoco salió como texto: ${metaErrorDetail(textErr) || textErr.message}`);
+          }
+        }
+      }
       if (!allowWaLink) {
-        err.fallbackReason = reason;
-        throw err;
+        failure.fallbackReason = reason;
+        if (detail) failure.fallbackDetail = detail;
+        throw failure;
       }
     }
   } else if (!allowWaLink) {
@@ -97,7 +140,7 @@ async function deliverWhatsApp({
     throw err;
   }
 
-  return { channel: 'wa_me', waLink: buildWaLink(phone, body), reason, phone };
+  return { channel: 'wa_me', waLink: buildWaLink(phone, body), reason, phone, ...(detail ? { detail } : {}) };
 }
 
 /** Componente `body` de una plantilla a partir de sus variables {{1}}, {{2}}… en orden. */
@@ -105,11 +148,11 @@ function bodyParams(values) {
   return { type: 'body', parameters: values.map((text) => ({ type: 'text', text: String(text) })) };
 }
 
-/** Forma común de la respuesta HTTP: `waLink` + `fallback_reason` solo si cayó a wa.me. */
+/** Forma común de la respuesta HTTP: `waLink` + `fallback_reason` (y lo que dijo Meta) solo si cayó a wa.me. */
 function waResponse(sent) {
   return sent.channel === 'cloud_api'
     ? { channel: sent.channel, conversation_id: sent.conversation_id }
-    : { channel: sent.channel, waLink: sent.waLink, fallback_reason: sent.reason };
+    : { channel: sent.channel, waLink: sent.waLink, fallback_reason: sent.reason, ...(sent.detail ? { fallback_detail: sent.detail } : {}) };
 }
 
-module.exports = { deliverWhatsApp, waResponse, bodyParams, FALLBACK };
+module.exports = { deliverWhatsApp, waResponse, bodyParams, metaErrorDetail, FALLBACK };

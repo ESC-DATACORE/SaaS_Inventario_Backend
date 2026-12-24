@@ -3,16 +3,20 @@ jest.mock('../services/whatsappCloud.service', () => ({
   getWhatsAppStatus: jest.fn(),
   sendTextFromTenant: jest.fn(),
   sendTemplateFromTenant: jest.fn(),
+  getOrCreateTenantWaConfig: jest.fn(),
 }));
 
 const waCloud = require('../services/whatsappCloud.service');
-const { deliverWhatsApp, waResponse, bodyParams, FALLBACK } = require('../services/whatsappDelivery');
+const { deliverWhatsApp, waResponse, bodyParams, metaErrorDetail, FALLBACK } = require('../services/whatsappDelivery');
 const { normalizeWhatsAppPhone, getCustomerWhatsappNumber } = require('../utils/customerWhatsappPhone');
 
 const LIVE = { operational: true, demo_mode: false };
 const DEMO = { operational: true, demo_mode: true };
 const OFF = { operational: false, demo_mode: false };
 const errWithCode = (code) => Object.assign(new Error(code), { code });
+const metaError = (code, message) => Object.assign(new Error('Request failed with status code 400'), {
+  response: { status: 400, data: { error: { code, message } } },
+});
 
 beforeEach(() => jest.resetAllMocks());
 
@@ -74,6 +78,34 @@ describe('deliverWhatsApp', () => {
       tenantId: 't1', templateName: 'aviso', components: [{ type: 'body', parameters: [{ type: 'text', text: 'Ana' }] }],
     }));
     expect(waCloud.sendTextFromTenant).not.toHaveBeenCalled();
+  });
+
+  test('plantilla rechazada con la ventana abierta: sale como texto y queda el motivo de Meta', async () => {
+    const update = jest.fn();
+    waCloud.getWhatsAppStatus.mockResolvedValue(LIVE);
+    waCloud.getOrCreateTenantWaConfig.mockResolvedValue({ update });
+    waCloud.sendTemplateFromTenant.mockRejectedValue(metaError(131042, 'Business eligibility payment issue'));
+    waCloud.sendTextFromTenant.mockResolvedValue({ conversation_id: 'c5' });
+    const res = await deliverWhatsApp({ tenantId: 't1', to: '573166876163', body: 'hola', template: { name: 'doc' } });
+    expect(res).toEqual({ channel: 'cloud_api', conversation_id: 'c5', phone: '573166876163' });
+    expect(update).toHaveBeenCalledWith({ last_error: 'Envío rechazado por Meta: (#131042) Business eligibility payment issue' });
+  });
+
+  test('plantilla rechazada con la ventana cerrada: wa.me con lo que dijo Meta', async () => {
+    waCloud.getWhatsAppStatus.mockResolvedValue(LIVE);
+    waCloud.getOrCreateTenantWaConfig.mockResolvedValue({ update: jest.fn() });
+    waCloud.sendTemplateFromTenant.mockRejectedValue(metaError(132001, 'Template name does not exist in the translation'));
+    waCloud.sendTextFromTenant.mockRejectedValue(errWithCode('WA_WINDOW_CLOSED'));
+    const res = await deliverWhatsApp({ tenantId: 't1', to: '573166876163', body: 'hola', template: { name: 'doc' } });
+    expect(res).toMatchObject({ channel: 'wa_me', reason: FALLBACK.ERROR, detail: '(#132001) Template name does not exist in the translation' });
+    expect(waResponse(res).fallback_detail).toBe('(#132001) Template name does not exist in the translation');
+  });
+
+  test('metaErrorDetail resume el error de Meta y no inventa nada sin respuesta', () => {
+    const err = metaError(100, 'Invalid parameter');
+    err.response.data.error.error_data = { details: 'Parameter text cannot have new-line' };
+    expect(metaErrorDetail(err)).toBe('(#100) Invalid parameter -- Parameter text cannot have new-line');
+    expect(metaErrorDetail(new Error('timeout'))).toBeNull();
   });
 
   test('en demo ignora la plantilla y envía el texto', async () => {
