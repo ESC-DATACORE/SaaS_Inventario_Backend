@@ -121,6 +121,9 @@ async function sincronizarTodosLosTenants({ forzar = false, tenantIds = null } =
       // los que ya se marcaron "Listo a sincronizar" (después de cargarles
       // ciudad/tarifa/fecha de cobro) -- ver panel Facturación Núcleo (NCF).
       ncf_sync_enabled: true,
+      // Las empresas con control de acceso por cartera se cobran desde ESC
+      // DATACORE en Pitbox (services/billing/billingAccess.service.js), no por el Núcleo.
+      billing_control_enabled: false,
       ...(tenantIds ? { id: { [Op.in]: tenantIds } } : {}),
     },
     include: [{
@@ -228,6 +231,7 @@ async function revisarSuspensiones() {
       subscription_status: 'active', // 'past_due' no es un valor válido acá, ver nota en ncfWebhook.controller.js
       ncf_external_ref: { [Op.ne]: null },
       ncf_last_status: { [Op.notIn]: ['paid', 'invoiced'] },
+      billing_control_enabled: false, // las suspende billingAccess.service, no el Núcleo
     },
     include: [{
       model: TenantSubscription,

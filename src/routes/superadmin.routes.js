@@ -34,11 +34,15 @@ router.use(restrictedTenantGuard([
   { re: new RegExp(`^/(?:ncf-config/|meta-config/)?tenants/(${UUID})(?:/|$)`), by: 'id' },
   { re: new RegExp(`^/ensambladora-config/(${UUID})$`), by: 'id' },
   { re: new RegExp(`^/impulsa-config/(${UUID})(?:/|$)`), by: 'id' },
+  { re: new RegExp(`^/billing-access/tenants/(${UUID})(?:/|$)`), by: 'id' },
   { re: /^\/tenants\/([^/]+)\/(?:cutover|rollback|cleanup|reset-for-delivery)(?:\/|$)/, by: 'slug' },
 ]));
 
 // Integración con Impulsa CRM (Auteco) por empresa — ver routes/superadmin/impulsa.routes.js
 router.use('/impulsa-config', require('./superadmin/impulsa.routes'));
+
+// Control de acceso por cartera (cobro del servicio desde ESC DATACORE)
+router.use('/billing-access', require('./superadmin/billingAccess.routes'));
 
 const Tenant = require('../models/Tenant');
 const User = require('../models/User');

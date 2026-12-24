@@ -51,6 +51,22 @@ const JOBS = [
     run: async () => require('../services/onlinePayments/onlinePayment.service').runReconciliation(),
   },
   {
+    // Control de acceso por cartera (services/billing/billingAccess.service.js):
+    // recalcula el estado de las empresas con control y envía los avisos
+    // (recordatorio antes del corte, solo lectura, suspensión). La corrida de
+    // las 7:00 envía avisos; las horarias solo recalculan (abonos manuales).
+    name: 'billing-access-daily',
+    schedule: '0 7 * * *',
+    leaseTtlMs: 30 * 60 * 1000,
+    run: async () => require('../services/billing/billingAccess.service').runAll({ notify: true }),
+  },
+  {
+    name: 'billing-access-hourly',
+    schedule: '20 8-22 * * *',
+    leaseTtlMs: 20 * 60 * 1000,
+    run: async () => require('../services/billing/billingAccess.service').runAll({ notify: false }),
+  },
+  {
     name: 'vehicle-reminders',
     schedule: '0 8 * * *', // 8:00am hora Colombia -- se interpreta en America/Bogota (ver timezone abajo)
     run: async () => {

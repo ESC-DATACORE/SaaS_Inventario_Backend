@@ -391,6 +391,7 @@ app.use('/api/cash-sessions',                  authMiddleware, tenantMiddleware,
 app.use('/api/cash-boxes',                     authMiddleware, tenantMiddleware, branchMiddleware, cashBoxesRoutes);
 // Pagos en línea (Wompi): configuración y enlace de pago de una venta.
 app.use('/api/online-payments',                authMiddleware, tenantMiddleware, branchMiddleware, require('./routes/onlinePayments.routes'));
+app.use('/api/billing-access',                 authMiddleware, tenantMiddleware, require('./routes/billingAccess.routes'));
 app.use('/api/receipts',                       authMiddleware, tenantMiddleware, branchMiddleware, requireModule('treasury'), receiptsRoutes);
 app.use('/api/pos-tickets',                    authMiddleware, tenantMiddleware, branchMiddleware, posTicketsRoutes);
 app.use('/api/customer-advances',              authMiddleware, tenantMiddleware, branchMiddleware, requireModule('receivables'), customerAdvancesRoutes);

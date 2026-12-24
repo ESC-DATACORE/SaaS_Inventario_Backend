@@ -65,6 +65,13 @@ const tenantMiddleware = async (req, res, next) => {
       });
     }
 
+    // Control de acceso por cartera (services/billing/billingAccess.service.js):
+    // solo lectura bloquea escrituras; suspendida deja solo el estado de cuenta.
+    if (tenant.billing_control_enabled) {
+      const block = require('../services/billing/billingAccess.service').accessBlock(tenant, req);
+      if (block) return res.status(402).json(block);
+    }
+
     // Cierre forzado de sesiones del tenant (utils/sessionRevocation.js).
     if (isSessionRevoked(tenant, req.user)) {
       return sessionRevokedResponse(res);

@@ -94,6 +94,11 @@ const PACK = [
     body: 'Hola {{1}}, puedes pagar en línea tu documento {{2}}. Saldo pendiente: {{3}}. Paga con tarjeta, PSE o Nequi en el siguiente enlace.',
     example: ['Laura', 'FE-1050', '$ 350.000'], button: 'Pagar',
   },
+  {
+    key: 'account_statement', target: { event: 'account_statement' }, name: 'pitbox_aviso_cobro',
+    body: 'Hola {{1}}, tu cuenta tiene un saldo pendiente de {{2}} con fecha de corte {{3}}. Consulta tu estado de cuenta y paga en línea con tarjeta, PSE o Nequi en el siguiente enlace.',
+    example: ['Motos del Norte SAS', '$ 149.000', '10/01/2027'], button: 'Ver estado de cuenta',
+  },
   // ── Consultorio oftálmico
   {
     key: 'oc_appointment_confirmacion', target: { event: 'oc_appointment_confirmacion' }, name: 'pitbox_consulta_confirmada',

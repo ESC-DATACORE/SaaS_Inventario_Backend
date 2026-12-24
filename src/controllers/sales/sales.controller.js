@@ -1819,7 +1819,7 @@ const confirm = async (req, res) => {
     const product_ids = sale.items.map(i => i.product_id);
     markProductsForAlertCheck(res, product_ids, tenantId);
 
-    res.json({ success: true, message: 'Venta confirmada y pago registrado exitosamente', data: updatedSale });
+    res.json({ success: true, message: onlinePending ? 'Venta confirmada: el cliente paga con el enlace de pago en línea' : 'Venta confirmada y pago registrado exitosamente', data: updatedSale });
 
   } catch (error) {
     if (error.status === 400) return res.status(400).json({ success: false, message: error.message, ...(error.extra || {}) });
@@ -2242,6 +2242,8 @@ const registerPayment = async (req, res) => {
     });
 
     if (excessAdvance) afterAdvanceCommitted(excessAdvance, tenantId, userId);
+    // Si esta empresa cobra el servicio Pitbox, el abono puede reactivar a un cliente.
+    require('../../services/billing/billingAccess.service').onCustomerPayment(tenantId, sale.customer_id);
 
     const updatedSale = await Sale.findByPk(id, {
       include: [{ model: SaleItem, as: 'items' }, { model: Customer, as: 'customer' }]

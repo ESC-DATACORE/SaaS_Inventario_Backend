@@ -151,6 +151,10 @@ router.get('/blog/:slug', getPublicPostBySlug);
 
 // Pago en línea (Wompi) del saldo de una factura o remisión: /pagar/:token.
 const onlinePay = require('../controllers/finance/onlinePayments.controller');
+// Estado de cuenta del servicio Pitbox (enlace de los avisos de cobro)
+const billingAccessCtrl = require('../controllers/billing/billingAccess.controller');
+router.get('/statement/:token', vehiclePortalLimiter, billingAccessCtrl.publicStatement);
+router.post('/statement/:token/refresh', quoteResponseLimiter, billingAccessCtrl.publicRefresh);
 router.get('/pay/:token', vehiclePortalLimiter, onlinePay.publicInfo);
 router.post('/pay/:token/checkout', quoteResponseLimiter, onlinePay.publicCheckout);
 router.post('/pay/:token/result', vehiclePortalLimiter, onlinePay.publicResult);

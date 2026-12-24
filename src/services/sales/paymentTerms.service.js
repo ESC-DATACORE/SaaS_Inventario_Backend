@@ -15,8 +15,16 @@ const TIMEZONE = 'America/Bogota';
 
 // 'YYYY-MM-DD' en hora de Colombia. Un DATEONLY ('2026-10-31') ya es la
 // fecha: parsearlo lo volvería medianoche UTC = día anterior en Colombia.
+// Lo mismo un día de calendario guardado como medianoche exacta (sale_date
+// '2026-12-23 00:00:00' llega como 2026-12-23T00:00Z): es ese día, no el 22
+// a las 7 p. m. -- sin esto el vencimiento quedaba un día antes.
 function toDateOnly(date) {
   if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) return date;
+  const d = new Date(date);
+  if (!Number.isNaN(d.getTime()) && d.getUTCHours() === 0 && d.getUTCMinutes() === 0
+    && d.getUTCSeconds() === 0 && d.getUTCMilliseconds() === 0) {
+    return d.toISOString().slice(0, 10);
+  }
   return new Intl.DateTimeFormat('en-CA', { timeZone: TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' })
     .format(new Date(date));
 }

@@ -48,3 +48,21 @@ describe('dianPaymentMeans: medio de pago', () => {
     expect(code(method)).toBe(expected);
   });
 });
+
+describe('resolvePaymentTerms: vencimiento en día colombiano', () => {
+  const { resolvePaymentTerms, toDateOnly } = require('../services/sales/paymentTerms.service');
+
+  test('sale_date guardado como medianoche es ese día (no el anterior)', () => {
+    // timestamp sin zona '2026-12-23 00:00:00' llega como medianoche UTC
+    const base = new Date('2026-12-23T00:00:00.000Z');
+    expect(toDateOnly(base)).toBe('2026-12-23');
+    expect(resolvePaymentTerms({ total: 100, settled: 0, baseDate: base, creditDays: 0 }).due_date).toBe('2026-12-23');
+    expect(resolvePaymentTerms({ total: 100, settled: 0, baseDate: base, creditDays: 30 }).due_date).toBe('2027-01-22');
+  });
+
+  test('un instante de la noche colombiana sigue siendo el día colombiano', () => {
+    // 23/12 8:30 p. m. en Colombia = 24/12 01:30 UTC
+    expect(toDateOnly(new Date('2026-12-24T01:30:00Z'))).toBe('2026-12-23');
+    expect(toDateOnly('2026-12-23')).toBe('2026-12-23');
+  });
+});

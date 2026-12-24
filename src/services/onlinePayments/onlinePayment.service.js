@@ -378,6 +378,8 @@ async function registerOnlineSalePayment({ tx, sale, bankAccountId, paymentMetho
       }
     });
     if (advance) require('../finance/customerAdvance.service').afterAdvanceCommitted(advance, tenantId, null);
+    // Cobro del servicio Pitbox: el pago reactiva de inmediato a la empresa cliente.
+    require('../billing/billingAccess.service').onCustomerPayment(tenantId, sale.customer_id);
   };
   return { applied, advance, unapplied: toApply, afterCommit };
 }

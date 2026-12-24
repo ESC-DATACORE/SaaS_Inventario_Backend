@@ -239,6 +239,18 @@ const Tenant = sequelize.define('Tenant', {
     allowNull: true,
   },
 
+  // Control de acceso por cartera (services/billing/billingAccess.service.js,
+  // migración 2026122305). billing_access_state: ok | warning | read_only | suspended.
+  billing_control_enabled: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+  billing_customer_id: { type: DataTypes.UUID, allowNull: true },
+  billing_cut_day: { type: DataTypes.SMALLINT, allowNull: true },
+  billing_grace_until: { type: DataTypes.DATEONLY, allowNull: true },
+  billing_access_state: { type: DataTypes.STRING(20), allowNull: false, defaultValue: 'ok' },
+  billing_state_detail: { type: DataTypes.JSONB, allowNull: true },
+  billing_state_checked_at: { type: DataTypes.DATE, allowNull: true },
+  billing_statement_token: { type: DataTypes.STRING(64), allowNull: true },
+  billing_last_reminder_key: { type: DataTypes.STRING(40), allowNull: true },
+
   // Fase 5 (visibilidad operativa) del plan de schema-per-tenant.
   cutover_last_attempt_at: {
     type: DataTypes.DATE,

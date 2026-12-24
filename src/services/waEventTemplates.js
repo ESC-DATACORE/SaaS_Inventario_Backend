@@ -77,6 +77,16 @@ const EVENTS = Object.freeze({
     bodyVars: ['nombre del cliente', 'número del documento', 'saldo a pagar'],
     path: '/pagar/',
   },
+  // Cobro del servicio Pitbox a las empresas (services/billing/billingAccess.service.js):
+  // recordatorio antes del corte y avisos de solo lectura / suspensión. Lo usa
+  // la empresa que factura (ESC DATACORE).
+  account_statement: {
+    group: 'Ventas',
+    module: 'sales',
+    label: 'Aviso de cobro y estado de cuenta',
+    bodyVars: ['nombre de la empresa', 'saldo', 'fecha de corte'],
+    path: '/estado-cuenta/',
+  },
   appointment_confirmacion: { group: 'Citas', module: 'workshop', label: 'Cita confirmada', bodyVars: APPOINTMENT_VARS, path: null },
   appointment_recordatorio: { group: 'Citas', module: 'workshop', label: 'Recordatorio de cita', bodyVars: APPOINTMENT_VARS, path: null },
   appointment_reagendamiento: { group: 'Citas', module: 'workshop', label: 'Cita reagendada', bodyVars: APPOINTMENT_VARS, path: null },
