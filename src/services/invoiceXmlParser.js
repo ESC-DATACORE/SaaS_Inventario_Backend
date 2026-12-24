@@ -465,6 +465,16 @@ function parseItems(invoiceLines, getField) {
     let discountAmount = 0;
     let discountPercentage = 0;
     if (ac.discount > 0 || ac.charge > 0) {
+      // Otros emisores mandan PriceAmount YA NETO (precio × cantidad =
+      // LineExtensionAmount neto) y el descuento solo como informativo: la
+      // base del descuento (BaseAmount) es neto + descuento, o la base del IVA
+      // es el mismo neto. Sin esto el descuento se restaba dos veces.
+      const near = (a, b) => Math.abs(a - b) <= 1;
+      const priceIsNet = lineExtensionAmount > 0 && unitPrice > 0 && quantity > 0
+        && near(unitPrice * quantity, lineExtensionAmount)
+        && ((ac.discount_base > 0 && near(ac.discount_base, lineExtensionAmount + ac.discount - ac.charge))
+          || (taxes.iva && taxes.iva.base > 0 && near(taxes.iva.base, lineExtensionAmount)));
+      if (priceIsNet) unitPrice = round2(lineExtensionAmount + ac.discount - ac.charge) / quantity;
       const gross = unitPrice > 0
         ? round2(unitPrice * quantity)
         : round2(ac.discount_base || (lineExtensionAmount + ac.discount - ac.charge));

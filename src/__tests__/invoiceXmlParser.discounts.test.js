@@ -78,6 +78,22 @@ describe('invoiceXmlParser — descuentos', () => {
     expect(r.totals.global_discount).toBe(0);
   });
 
+  test('PriceAmount ya NETO (precio × cantidad = neto): no resta el descuento dos veces', async () => {
+    // Caso real V40121065: PriceAmount 76712.31 × 3 = 230136.93 = neto,
+    // BaseAmount = neto + descuento, base del IVA = neto.
+    const xml = invoice({
+      lineExt: '230136.93', lineAC: ac('25570.77', '255707.70', '10.00'),
+      taxable: '230136.93', tax: '43726.02', payable: '273862.95',
+    }).replace('85235.90', '76712.31');
+    const r = await parseInvoiceXML(xml);
+    const [it] = r.items;
+    expect(it.subtotal).toBeCloseTo(230136.93);
+    expect(it.unit_price).toBeCloseTo(85235.9);
+    expect(it.discount_percentage).toBe(10);
+    expect(it.discount_amount).toBeCloseTo(25570.77);
+    expect(r.totals.subtotal + r.totals.tax).toBeCloseTo(273862.95);
+  });
+
   test('descuento solo global (raíz) llega como descuento de la compra', async () => {
     const r = await parseInvoiceXML(invoice({
       lineExt: '255707.70', taxable: '255707.70', tax: '48584.46',
