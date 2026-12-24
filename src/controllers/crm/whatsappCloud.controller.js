@@ -504,6 +504,37 @@ const getTemplatePack = async (req, res) => {
   }
 };
 
+const templateEditor = require('../../services/waTemplateEditor');
+
+/**
+ * Plantilla propia desde el editor: multipart con `data` (JSON del formulario)
+ * y `header_image` opcional. Queda En revisión en Meta.
+ */
+const createTemplate = async (req, res) => {
+  try {
+    let input;
+    try {
+      input = typeof req.body?.data === 'string' ? JSON.parse(req.body.data) : (req.body || {});
+    } catch {
+      return res.status(400).json({ success: false, message: 'Formulario de plantilla inválido' });
+    }
+    const tenant = await Tenant.findByPk(req.tenant_id);
+    const data = await templateEditor.createCustomTemplate(tenant, input, req.file || null);
+    res.status(201).json({ success: true, data });
+  } catch (error) {
+    packError(res, error, 'Error al crear la plantilla');
+  }
+};
+
+const deleteTemplate = async (req, res) => {
+  try {
+    const tenant = await Tenant.findByPk(req.tenant_id);
+    res.json({ success: true, data: await templateEditor.deleteCustomTemplate(tenant, req.params.name) });
+  } catch (error) {
+    packError(res, error, 'Error al eliminar la plantilla');
+  }
+};
+
 /** Crea en Meta las plantillas de Pitbox que le faltan a la empresa. */
 const createTemplatePack = async (req, res) => {
   try {
@@ -860,6 +891,8 @@ module.exports = {
   setEventTemplate,
   getTemplatePack,
   createTemplatePack,
+  createTemplate,
+  deleteTemplate,
   createReminder,
   listReminders,
   createCampaign,

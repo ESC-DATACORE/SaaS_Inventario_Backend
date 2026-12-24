@@ -3,9 +3,11 @@
 // Inventario físico (conteo por Excel). Ver Punto 2 del análisis
 // "Pitbox-Tecnicos-InventarioFisico-EnTramite-Analisis-y-Plan.md".
 //
-// El stock es un solo Product.current_stock global (no hay stock por bodega
-// real) -- "conteo por bodega/categoría" es solo un filtro sobre
-// Product.warehouse_id / category_id al generar la plantilla.
+// Product.current_stock es el stock de toda la empresa. En un conteo POR
+// BODEGA de una empresa con varias bodegas, el stock del sistema es el de esa
+// bodega (calculado del kardex, warehouseStock.service) y entran los productos
+// que tienen esa bodega como propia o existencias en ella; la diferencia y el
+// ajuste se hacen contra ese stock. Con una sola bodega es lo mismo que el total.
 //
 // Sesión persistida (physical_counts/physical_count_items) en vez de un Excel
 // "sin estado": permite detectar movimientos ocurridos entre la descarga y la
@@ -28,6 +30,7 @@ const { categoryFamilyIds, compareLocationCodes } = require('../../services/inve
 const { createAdjustmentCore, confirmAdjustmentCore } = require('./adjustments.controller');
 const { markProductsForAlertCheck } = require('../../middleware/autoCheckAlerts.middleware');
 const { cellToText, parseLocaleNumber } = require('../../utils/excelCell');
+const { stockForCount } = require('../../services/inventory/warehouseStock.service');
 const { can } = require('../../services/tenantPermissions.service');
 
 const MAX_REPORTED_ERRORS = 300;
@@ -106,7 +109,13 @@ const createPhysicalCount = async (req, res) => {
       product_type: { [Op.ne]: 'service' }
     };
     if (!include_inactive) where.is_active = true;
-    if (warehouse_id) where.warehouse_id = warehouse_id;
+    // Bodega: con varias bodegas activas se filtra por existencias en ella
+    // (abajo); con una sola, como antes, por la bodega propia del producto.
+    const activeWarehouses = warehouse_id
+      ? await Warehouse.count({ where: { tenant_id, is_active: true }, transaction: t })
+      : 0;
+    const byWarehouseStock = !!warehouse_id && activeWarehouses > 1;
+    if (warehouse_id && !byWarehouseStock) where.warehouse_id = warehouse_id;
     if (category_id) {
       where.category_id = include_subcategories
         ? { [Op.in]: await categoryFamilyIds({ Category, tenantId: tenant_id, categoryId: category_id, transaction: t }) }
@@ -116,14 +125,18 @@ const createPhysicalCount = async (req, res) => {
 
     const productsRaw = await Product.findAll({
       where,
-      attributes: ['id', 'sku', 'name', 'current_stock', 'average_cost'],
+      attributes: ['id', 'sku', 'name', 'current_stock', 'average_cost', 'warehouse_id', 'product_type', 'track_inventory'],
       include: [{ model: WarehouseLocation, as: 'location', attributes: ['id', 'code'], required: false }],
       order: [['sku', 'ASC']],
       transaction: t
     });
+    const stockMap = await stockForCount(tenant_id, warehouse_id, productsRaw, { transaction: t });
+    const inScope = byWarehouseStock
+      ? productsRaw.filter((p) => p.warehouse_id === warehouse_id || Math.abs(stockMap.get(p.id) || 0) > 0.0001)
+      : productsRaw;
     // Orden de recorrido: por ubicación (natural: A-2 antes de A-10) y luego por SKU;
     // los productos sin ubicación van al final.
-    const products = [...productsRaw].sort((a, b) =>
+    const products = [...inScope].sort((a, b) =>
       compareLocationCodes(a.location?.code, b.location?.code) || String(a.sku).localeCompare(String(b.sku), 'es', { numeric: true }));
 
     if (products.length === 0) {
@@ -153,7 +166,7 @@ const createPhysicalCount = async (req, res) => {
       product_sku: p.sku,
       product_name: p.name,
       location_code: p.location?.code || null,
-      system_qty: parseFloat(p.current_stock) || 0,
+      system_qty: stockMap.get(p.id) || 0,
       unit_cost: parseFloat(p.average_cost) || 0,
       counted_qty: null,
       diff_qty: null,
@@ -570,6 +583,7 @@ const uploadPhysicalCountInner = async (req, res) => {
     const productIds = [...new Set(matched.map((m) => m.item.product_id))];
     const products = await Product.findAll({ where: { id: { [Op.in]: productIds }, tenant_id } });
     const productById = new Map(products.map((p) => [p.id, p]));
+    const liveStockMap = await stockForCount(tenant_id, count.warehouse_id, products);
 
     const okRows = [];
     const conflictRows = [];
@@ -580,7 +594,7 @@ const uploadPhysicalCountInner = async (req, res) => {
         errors.push({ row: m.rowNumber, sku: m.item.product_sku, errors: ['El producto ya no existe'] });
         continue;
       }
-      const liveStock = parseFloat(product.current_stock) || 0;
+      const liveStock = liveStockMap.get(product.id) || 0;
       const snapshotStock = parseFloat(m.item.system_qty) || 0;
       const hasConflict = Math.abs(liveStock - snapshotStock) > CONFLICT_EPSILON;
       const unitCost = parseFloat(product.average_cost) || 0;
@@ -698,19 +712,26 @@ const uploadPhysicalCountInner = async (req, res) => {
       const exitItems = [];
       const itemUpdates = []; // { item, counted_qty, diff_qty, has_conflict }
 
+      // Lock de fila de todos los productos (orden estable) y luego el stock
+      // de la bodega del conteo en una sola consulta.
+      const lockedById = new Map();
+      for (const pid of [...new Set(applicableRows.map((r) => r.item.product_id))].sort()) {
+        const lp = await Product.findByPk(pid, { lock: t.LOCK.UPDATE, transaction: t });
+        if (lp) lockedById.set(pid, lp);
+      }
+      const stockAtApply = await stockForCount(tenant_id, count.warehouse_id, [...lockedById.values()], { transaction: t });
+
       for (const r of applicableRows) {
         // Lock de fila (igual que createMovement) para recalcular la
         // diferencia contra el stock ACTUAL al momento de confirmar, no
         // contra el snapshot ni contra la lectura hecha arriba para el
         // preview -- evita condiciones de carrera con otro proceso que
         // mueva stock justo antes de aplicar.
-        const lockedProduct = await Product.findByPk(r.item.product_id, {
-          lock: t.LOCK.UPDATE,
-          transaction: t
-        });
+        const lockedProduct = lockedById.get(r.item.product_id);
         if (!lockedProduct) continue; // ya fue reportado como error arriba
 
-        const finalDiff = round2(r.countedQty - (parseFloat(lockedProduct.current_stock) || 0));
+        const stockNow = stockAtApply.get(lockedProduct.id) || 0;
+        const finalDiff = round2(r.countedQty - stockNow);
         itemUpdates.push({ item: r.item, counted_qty: r.countedQty, diff_qty: finalDiff, has_conflict: r.hasConflict || false });
 
         if (finalDiff > 0) entryItems.push({ product_id: r.item.product_id, quantity: finalDiff });

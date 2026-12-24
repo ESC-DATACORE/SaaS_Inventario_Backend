@@ -565,6 +565,25 @@ async function appendMessage({
   return schemaName ? runWithTenantSchema(schemaName, run) : run();
 }
 
+// Plantillas con imagen en el encabezado (creadas en Pitbox): Meta pide la
+// imagen en cada envío. Campañas, chat y envíos automáticos no la mandan, así
+// que se agrega aquí con la URL guardada al crearla. Si algo falla al buscarla,
+// se envía tal cual y Meta dirá qué falta.
+async function withStoredHeaderImage(tenant, templateName, language, components) {
+  try {
+    const { WaTemplate } = require('../models');
+    const find = () => WaTemplate.findOne({
+      where: { tenant_id: tenant.id, name: templateName, language },
+      attributes: ['components_schema', 'header_media_url'],
+    });
+    const row = tenant?.schema_name ? await runWithTenantSchema(tenant.schema_name, find) : await find();
+    return require('./waTemplateEditor').withHeaderImage(row, components);
+  } catch (err) {
+    logger.warn(`[WA Cloud] No se pudo revisar el encabezado de ${templateName}: ${err.message}`);
+    return components;
+  }
+}
+
 async function sendTemplateFromTenant({
   tenantId,
   to,
@@ -577,6 +596,7 @@ async function sendTemplateFromTenant({
   to = normalizePhone(to);
   const { config, token } = await getLiveSender(tenantId);
   const tenant = await Tenant.findByPk(tenantId);
+  components = await withStoredHeaderImage(tenant, templateName, language, components);
   const data = await metaClient.sendWhatsAppTemplate({
     phoneNumberId: config.own_phone_number_id,
     accessToken: token,

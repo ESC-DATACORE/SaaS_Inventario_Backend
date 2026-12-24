@@ -473,6 +473,41 @@ async function createMessageTemplate({ wabaId, accessToken, template }) {
 }
 
 /**
+ * Sube el archivo de ejemplo de un encabezado con imagen (Resumable Upload API)
+ * y devuelve el "handle" que Meta pide en example.header_handle al crear la
+ * plantilla. La sesión de subida va contra la App de Pitbox.
+ */
+async function uploadTemplateHeaderHandle({ accessToken, buffer, mimeType, fileName = 'encabezado' }) {
+  const config = await getConfig();
+  if (!config?.app_id) throw new Error('Pitbox no tiene App de Meta configurada (app_id)');
+  const { data: session } = await axios.post(`${GRAPH_BASE_URL}/${config.app_id}/uploads`, null, {
+    params: { file_name: fileName, file_length: buffer.length, file_type: mimeType },
+    headers: { Authorization: `Bearer ${accessToken}` },
+    timeout: 20000,
+  });
+  const { data } = await axios.post(`${GRAPH_BASE_URL}/${session.id}`, buffer, {
+    headers: { Authorization: `OAuth ${accessToken}`, file_offset: '0', 'Content-Type': mimeType },
+    maxBodyLength: Infinity,
+    timeout: 60000,
+  });
+  if (!data?.h) throw new Error('Meta no devolvió el identificador de la imagen');
+  return data.h;
+}
+
+/**
+ * Elimina una plantilla de la WABA (todas sus traducciones con ese nombre).
+ * DELETE /{waba-id}/message_templates?name=
+ */
+async function deleteMessageTemplate({ wabaId, accessToken, name }) {
+  const { data } = await axios.delete(`${GRAPH_BASE_URL}/${wabaId}/message_templates`, {
+    params: { name },
+    headers: { Authorization: `Bearer ${accessToken}` },
+    timeout: 20000,
+  });
+  return data;
+}
+
+/**
  * Inspecciona un access token contra la App de Pitbox.
  *
  * Se usa al conectar un número con token PERMANENTE (System User): permite
@@ -609,6 +644,8 @@ module.exports = {
   getWabaOwnerBusiness,
   listWabaMessageTemplates,
   createMessageTemplate,
+  uploadTemplateHeaderHandle,
+  deleteMessageTemplate,
   requestCoexistenceSync,
   subscribeAppToWaba,
   debugToken,

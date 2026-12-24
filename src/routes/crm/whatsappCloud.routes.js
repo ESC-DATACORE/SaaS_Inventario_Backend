@@ -9,6 +9,11 @@ const { checkRole } = require('../../middleware/auth');
 // que Meta restrinja -- el número real del negocio. generalLimiter (por IP,
 // compartido con toda la API) no cubre ese riesgo.
 const { waSendLimiter } = require('../../middleware/rateLimiter');
+const multer = require('multer');
+
+// Imagen del encabezado de una plantilla nueva (JPG/PNG, máx. 5 MB; el
+// servicio vuelve a validar tipo y tamaño con mensaje propio).
+const templateImage = multer({ storage: multer.memoryStorage(), limits: { fileSize: 6 * 1024 * 1024 } }).single('header_image');
 
 // Conexión/desconexión del número y configuración del webhook -- solo el
 // admin del tenant, no el resto de roles que sí usan el inbox del día a día
@@ -52,6 +57,8 @@ router.post('/conversations/:id/ai/summarize', ctrl.summarizeConversation);
 
 router.post('/templates/sync', checkRole('admin'), ctrl.syncTemplates);
 router.get('/templates', ctrl.listTemplates);
+router.post('/templates', checkRole('admin'), templateImage, ctrl.createTemplate);
+router.delete('/templates/:name', checkRole('admin'), ctrl.deleteTemplate);
 router.get('/event-templates', checkRole('admin'), ctrl.listEventTemplates);
 router.put('/event-templates/:event', checkRole('admin'), ctrl.setEventTemplate);
 router.get('/template-pack', checkRole('admin'), ctrl.getTemplatePack);

@@ -11,6 +11,10 @@ const WaTemplate = sequelize.define('WaTemplate', {
   components_schema: { type: DataTypes.JSONB, allowNull: true },
   meta_template_id: { type: DataTypes.STRING(64), allowNull: true },
   last_synced_at: { type: DataTypes.DATE, allowNull: true },
+  // Motivo de rechazo de Meta (sincronización) e imagen pública del encabezado
+  // de las plantillas creadas en Pitbox (se agrega sola en cada envío).
+  rejected_reason: { type: DataTypes.TEXT, allowNull: true },
+  header_media_url: { type: DataTypes.TEXT, allowNull: true },
 }, {
   tableName: 'wa_templates',
   timestamps: true,

@@ -85,6 +85,7 @@ async function syncTemplatesForTenant(tenantId) {
         category: t.category || row.category,
         components_schema: t.components || row.components_schema,
         meta_template_id: t.id ? String(t.id) : row.meta_template_id,
+        rejected_reason: t.status === 'REJECTED' && t.rejected_reason && t.rejected_reason !== 'NONE' ? t.rejected_reason : null,
         last_synced_at: now,
       });
       seen.push(row.id);

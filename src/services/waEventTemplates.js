@@ -122,6 +122,16 @@ function checkTemplate(event, template) {
   if (String(template.category || '').toUpperCase() !== 'UTILITY') return { error: 'La plantilla debe ser de categoría Utilidad.' };
 
   const components = template.components_schema || [];
+  // El encabezado no se llena por evento: solo sirve uno fijo, o una imagen que
+  // Pitbox conoce (plantilla creada en Pitbox, se agrega sola al enviar).
+  const header = components.find((c) => c.type === 'HEADER');
+  const headerFormat = String(header?.format || 'TEXT').toUpperCase();
+  if (header && headerFormat !== 'TEXT' && !(headerFormat === 'IMAGE' && template.header_media_url)) {
+    return { error: 'El encabezado con imagen, video o documento solo sirve si la plantilla se creó en Pitbox.' };
+  }
+  if (header && headerFormat === 'TEXT' && /\{\{/.test(header.text || '')) {
+    return { error: 'El encabezado no puede tener variables.' };
+  }
   const body = components.find((c) => c.type === 'BODY');
   if (/\{\{\s*[a-z_]/i.test(body?.text || '')) {
     return { error: 'Usa variables numeradas ({{1}}, {{2}}…), no con nombre.' };

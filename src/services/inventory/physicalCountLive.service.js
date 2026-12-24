@@ -14,6 +14,8 @@
 //  - "Sumar" (otra estantería, otra lectura del escáner) conserva el stock de
 //    la primera vez que se contó el producto.
 // Solo se ajustan los productos contados; el resto del inventario no se toca.
+// Conteo POR BODEGA (empresa con varias bodegas): el stock del sistema es el de
+// esa bodega (kardex, warehouseStock.service), no el total de la empresa.
 'use strict';
 
 const { Op, QueryTypes } = require('sequelize');
@@ -22,6 +24,7 @@ const {
   Product, Warehouse, PhysicalCount, PhysicalCountItem, InventoryAdjustment,
 } = require('../../models/inventory');
 const { createAdjustmentCore, confirmAdjustmentCore } = require('../../controllers/inventory/adjustments.controller');
+const { stockForCount } = require('./warehouseStock.service');
 
 const round2 = (n) => Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100 + 0;
 const round4 = (n) => Math.round(((Number(n) || 0) + Number.EPSILON) * 10000) / 10000 + 0;
@@ -115,7 +118,7 @@ async function record({ tenantId, userId, countId, productId, code, quantity, mo
     // Lock de la sesión: dos personas contando el mismo producto a la vez no duplican la línea.
     const count = await loadOpenLive(tenantId, countId, transaction, { lock: true });
     const product = await resolveProduct(tenantId, { productId, code }, transaction);
-    const stockNow = Number(product.current_stock) || 0;
+    const stockNow = (await stockForCount(tenantId, count.warehouse_id, [product], { transaction })).get(product.id) || 0;
     let item = await PhysicalCountItem.findOne({ where: { count_id: count.id, product_id: product.id }, transaction });
     const now = new Date();
     if (!item) {
@@ -153,10 +156,9 @@ async function removeItem({ tenantId, countId, itemId }) {
   });
 }
 
-function shapeItem(i, product, { showSystem }) {
+function shapeItem(i, product, { showSystem, current = null }) {
   const systemQty = Number(i.system_qty) || 0;
   const counted = Number(i.counted_qty) || 0;
-  const current = product ? Number(product.current_stock) || 0 : null;
   const diff = round4(counted - systemQty);
   const unitCost = Number(i.unit_cost) || 0;
   return {
@@ -210,9 +212,11 @@ async function detail({ tenantId, countId, canSeeSystem }) {
   if (count.count_mode !== 'live') throw err(400, 'Esta sesión es de plantilla Excel');
   const items = await PhysicalCountItem.findAll({ where: { count_id: count.id, tenant_id: tenantId }, order: [['counted_at', 'DESC'], ['created_at', 'DESC']] });
   const products = items.length
-    ? await Product.findAll({ where: { id: { [Op.in]: items.map((i) => i.product_id) }, tenant_id: tenantId }, attributes: ['id', 'current_stock', 'barcode', 'unit_of_measure'] })
+    ? await Product.findAll({ where: { id: { [Op.in]: items.map((i) => i.product_id) }, tenant_id: tenantId }, attributes: ['id', 'current_stock', 'barcode', 'unit_of_measure', 'warehouse_id', 'product_type', 'track_inventory'] })
     : [];
   const byId = new Map(products.map((p) => [p.id, p]));
+  // Stock actual en la bodega del conteo (o total si no es por bodega).
+  const stockNow = await stockForCount(tenantId, count.warehouse_id, products);
   // Quién contó cada línea (pueden contar varias personas en la misma sesión).
   const userIds = [...new Set(items.map((i) => i.counted_by).filter(Boolean))];
   const users = userIds.length
@@ -222,7 +226,7 @@ async function detail({ tenantId, countId, canSeeSystem }) {
   const showSystem = !count.blind || !!canSeeSystem || count.status !== 'open';
   // Una sesión aplicada muestra la diferencia que se aplicó (diff_qty guardado).
   const rows = items.map((i) => {
-    const r = shapeItem(i, byId.get(i.product_id), { showSystem });
+    const r = shapeItem(i, byId.get(i.product_id), { showSystem, current: stockNow.has(i.product_id) ? stockNow.get(i.product_id) : null });
     r.counted_by_name = userName.get(i.counted_by) || null;
     if (count.status === 'applied') { r.diff_qty = round4(i.diff_qty); r.moved_after_count = false; r.stock_after_apply = null; }
     return r;

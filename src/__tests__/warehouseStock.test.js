@@ -3,7 +3,7 @@ const mockQuery = jest.fn();
 jest.mock('../config/database', () => ({ sequelize: { query: (...a) => mockQuery(...a) } }));
 jest.mock('../config/tenantContext', () => ({ getCurrentSchema: () => 'tenant_x' }));
 
-const { stockByWarehouse } = require('../services/inventory/warehouseStock.service');
+const { stockByWarehouse, stockForCount } = require('../services/inventory/warehouseStock.service');
 
 const SUR = 'w-sur';
 const NORTE = 'w-norte';
@@ -97,5 +97,22 @@ describe('warehouseShortages / assertWarehouseStock', () => {
     mockDb(WAREHOUSES, [{ product_id: 'p1', warehouse_id: SUR, qty: '3' }]);
     await expect(assertWarehouseStock('t', [{ product, warehouse_id: NORTE, quantity: 1 }]))
       .rejects.toMatchObject({ status: 400, message: expect.stringMatching(/^Stock insuficiente.*Bodega Norte.*Bodega Sur: 3/) });
+  });
+});
+
+describe('stockForCount (inventario físico por bodega)', () => {
+  const P = { id: 'p1', current_stock: '10', warehouse_id: NORTE };
+
+  test('conteo por bodega con varias bodegas: stock de esa bodega, no el total', async () => {
+    mockDb(WAREHOUSES, [{ product_id: 'p1', warehouse_id: SUR, qty: '3' }]);
+    expect((await stockForCount('t', SUR, [P])).get('p1')).toBe(3);
+    expect((await stockForCount('t', NORTE, [P])).get('p1')).toBe(7);
+  });
+
+  test('sin bodega en el conteo o con una sola bodega activa: el total de la empresa', async () => {
+    mockDb(WAREHOUSES, [{ product_id: 'p1', warehouse_id: SUR, qty: '3' }]);
+    expect((await stockForCount('t', null, [P])).get('p1')).toBe(10);
+    mockDb([WAREHOUSES[0], { ...WAREHOUSES[1], is_active: false }], []);
+    expect((await stockForCount('t', SUR, [P])).get('p1')).toBe(10);
   });
 });

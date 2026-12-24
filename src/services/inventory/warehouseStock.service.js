@@ -181,4 +181,27 @@ async function assertWarehouseStock(tenantId, requests, opts = {}) {
 // algo que ya entró y bloquearlas dejaría documentos sin poder corregir.
 const GUARDED_OUT_REASONS = new Set(['sale', 'taller_repuesto', 'internal_consumption', 'transfer_send', 'adjustment_out']);
 
-module.exports = { stockByWarehouse, warehouseShortages, assertWarehouseStock, shortageMessage, GUARDED_OUT_REASONS };
+/**
+ * Stock contra el que se compara un conteo físico: el de la bodega del conteo
+ * cuando la empresa tiene más de una bodega activa; si no (o el conteo no es
+ * por bodega), current_stock de toda la empresa.
+ * @param {Array<{id, current_stock, warehouse_id, product_type, track_inventory}>} products
+ * @returns {Promise<Map<string, number>>} product_id -> cantidad
+ */
+async function stockForCount(tenantId, warehouseId, products, { transaction } = {}) {
+  const plain = (products || []).map((p) => (typeof p.get === 'function' ? p.get({ plain: true }) : p));
+  const global = new Map(plain.map((p) => [p.id, Number(p.current_stock) || 0]));
+  if (!warehouseId || !plain.length) return global;
+  const warehouses = await tenantWarehouses(tenantId, transaction);
+  if (warehouses.filter((w) => w.is_active).length <= 1) return global;
+  const byWh = await stockByWarehouse(tenantId, plain, { transaction, warehouses });
+  const out = new Map();
+  for (const p of plain) {
+    const entry = byWh.get(p.id);
+    const w = entry?.warehouses.find((x) => x.warehouse_id === warehouseId);
+    out.set(p.id, entry ? (w ? w.qty : 0) : global.get(p.id));
+  }
+  return out;
+}
+
+module.exports = { stockByWarehouse, stockForCount, warehouseShortages, assertWarehouseStock, shortageMessage, GUARDED_OUT_REASONS };
