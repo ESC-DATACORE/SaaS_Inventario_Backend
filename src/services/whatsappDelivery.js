@@ -20,9 +20,12 @@ const FALLBACK = Object.freeze({
 function metaErrorDetail(err) {
   const e = err?.response?.data?.error;
   if (!e) return null;
+  // Meta a veces ya trae el código en el mensaje: "(#100) Invalid parameter".
+  const message = String(e.error_user_msg || e.message || '').replace(/^\(#\d+\)\s*/, '');
   const code = e.code ? `(#${e.code}${e.error_subcode ? `/${e.error_subcode}` : ''}) ` : '';
-  const extra = e.error_data?.details && e.error_data.details !== e.message ? ` -- ${e.error_data.details}` : '';
-  return `${code}${e.error_user_msg || e.message || ''}${extra}`.trim() || null;
+  const details = e.error_data?.details;
+  const extra = details && details !== message ? ` -- ${details}` : '';
+  return `${code}${message}${extra}`.trim() || null;
 }
 
 async function rememberMetaError(waCloud, tenantId, detail) {
@@ -108,6 +111,10 @@ async function deliverWhatsApp({
       detail = metaErrorDetail(err);
       reason = fallbackReasonOf(err);
       logger.warn(`[WhatsApp] tenant=${tenantId} no salió por Cloud API (${reason})${useTemplate ? ` con la plantilla ${template.name}` : ''}: ${detail || err.message}`);
+      if (useTemplate && detail) {
+        // Qué se le mandó a Meta, para ubicar el parámetro que rechaza.
+        logger.warn(`[WhatsApp] tenant=${tenantId} plantilla ${template.name} (${template.language || 'es'}) componentes: ${JSON.stringify(template.components || [])}`);
+      }
       if (detail) await rememberMetaError(waCloud, tenantId, detail);
       // Plantilla rechazada: si el cliente escribió en las últimas 24 h, el
       // mismo mensaje sale como texto (no necesita plantilla ni se cobra).

@@ -106,6 +106,9 @@ describe('deliverWhatsApp', () => {
     err.response.data.error.error_data = { details: 'Parameter text cannot have new-line' };
     expect(metaErrorDetail(err)).toBe('(#100) Invalid parameter -- Parameter text cannot have new-line');
     expect(metaErrorDetail(new Error('timeout'))).toBeNull();
+    const dup = metaError(100, '(#100) Invalid parameter');
+    dup.response.data.error.error_data = { details: 'Invalid parameter' };
+    expect(metaErrorDetail(dup)).toBe('(#100) Invalid parameter');
   });
 
   test('en demo ignora la plantilla y envía el texto', async () => {
