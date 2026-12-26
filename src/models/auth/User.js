@@ -94,6 +94,12 @@ const User = sequelize.define('User', {
     allowNull: false,
     defaultValue: true
   },
+  // Usuarios de plataforma: puede "Ingresar como" un usuario de una empresa.
+  can_impersonate: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: true
+  },
   // Persona dueña de la fila: todas sus filas (una por empresa) comparten
   // identity_id y contraseña. Lo fija el hook beforeCreate (= id) salvo al
   // vincular a alguien que ya existe. Ver services/auth/identity.service.js.

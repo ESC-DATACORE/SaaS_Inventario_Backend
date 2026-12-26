@@ -46,6 +46,16 @@ router.use('/billing-access', require('./superadmin/billingAccess.routes'));
 
 const Tenant = require('../models/Tenant');
 const User = require('../models/User');
+const { TENANT_ROLES } = require('../config/permissions.catalog');
+
+// Usuarios DE UNA EMPRESA desde superadmin: el usuario tiene que pertenecer a
+// la empresa de la URL (restrictedTenantGuard solo valida :tenantId; sin esto
+// un superadmin restringido operaba usuarios de cualquier empresa pasando un
+// :tenantId permitido) y el rol tiene que ser de empresa (nunca super_admin /
+// support: eso daría acceso de plataforma).
+const findTenantUser = (tenantId, userId) => User.findOne({ where: { id: userId, tenant_id: tenantId } });
+const invalidTenantRole = (role) => role !== undefined && role !== null && role !== '' && !TENANT_ROLES.includes(role);
+const invalidRoleBody = () => ({ success: false, error: `Rol inválido. Valores permitidos: ${TENANT_ROLES.join(', ')}`, message: `Rol inválido. Valores permitidos: ${TENANT_ROLES.join(', ')}` });
 const Invoice = require('../models/billing/Invoice');
 const TenantSubscription = require('../models/subscriptions/TenantSubscription');
 const SubscriptionPlan = require('../models/subscriptions/SubscriptionPlan');
@@ -2666,6 +2676,7 @@ router.post(
           required: ['email', 'password', 'first_name', 'last_name', 'role'],
         });
       }
+      if (invalidTenantRole(role)) return res.status(400).json(invalidRoleBody());
 
       // Verificar que el tenant existe
       const tenant = await Tenant.findByPk(tenantId);
@@ -2756,8 +2767,9 @@ router.put(
     try {
       const { userId } = req.params;
       const { first_name, last_name, email, phone, role, is_active } = req.body;
+      if (invalidTenantRole(role)) return res.status(400).json(invalidRoleBody());
 
-      const user = await User.findByPk(userId);
+      const user = await findTenantUser(req.params.tenantId, userId);
 
       if (!user) {
         return res.status(404).json({ success: false, message: 'Usuario no encontrado' });
@@ -2800,7 +2812,7 @@ router.delete(
     try {
       const { userId } = req.params;
 
-      const user = await User.findByPk(userId);
+      const user = await findTenantUser(req.params.tenantId, userId);
 
       if (!user) {
         return res.status(404).json({ success: false, message: 'Usuario no encontrado' });
@@ -2835,7 +2847,7 @@ router.patch(
     try {
       const { userId } = req.params;
 
-      const user = await User.findByPk(userId);
+      const user = await findTenantUser(req.params.tenantId, userId);
 
       if (!user) {
         return res.status(404).json({ success: false, message: 'Usuario no encontrado' });
@@ -2873,7 +2885,7 @@ router.put(
       const { userId } = req.params;
       const { role } = req.body;
 
-      const validRoles = ['admin', 'manager', 'seller', 'warehouse_keeper', 'accountant', 'accounting_assistant', 'user', 'viewer', 'technician', 'support'];
+      const validRoles = TENANT_ROLES;
       if (!role || !validRoles.includes(role)) {
         return res.status(400).json({
           success: false,
@@ -2881,7 +2893,7 @@ router.put(
         });
       }
 
-      const user = await User.findByPk(userId);
+      const user = await findTenantUser(req.params.tenantId, userId);
 
       if (!user) {
         return res.status(404).json({ success: false, message: 'Usuario no encontrado' });
@@ -2921,7 +2933,7 @@ router.put(
         });
       }
 
-      const user = await User.findByPk(userId);
+      const user = await findTenantUser(req.params.tenantId, userId);
 
       if (!user) {
         return res.status(404).json({ success: false, message: 'Usuario no encontrado' });
@@ -2959,6 +2971,13 @@ router.post(
   async (req, res) => {
     try {
       const { tenantId, userId } = req.params;
+
+      // Permiso por usuario de plataforma (Usuarios de plataforma → "Puede
+      // ingresar como otros usuarios"). El owner siempre puede.
+      const actor = await User.findByPk(req.user.id, { attributes: ['id', 'is_owner', 'can_impersonate'] });
+      if (actor && !actor.is_owner && actor.can_impersonate === false) {
+        return res.status(403).json({ success: false, message: 'Tu usuario no tiene permiso para ingresar como otros usuarios' });
+      }
 
       const tenant = await Tenant.findByPk(tenantId);
       if (!tenant) {

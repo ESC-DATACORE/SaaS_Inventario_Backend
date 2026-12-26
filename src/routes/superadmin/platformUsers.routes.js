@@ -5,6 +5,7 @@
 // significa cada campo:
 //   is_owner            -> super_admin que administra esta pantalla.
 //   all_tenants_access  -> false = solo ve las empresas de tenant_ids.
+//   can_impersonate     -> false = no puede "Ingresar como" usuarios de empresas.
 const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
@@ -20,7 +21,7 @@ const audit = require('../../utils/audit');
 router.use(authMiddleware, denyImpersonation, loadPlatformScope, requireOwner);
 
 const PLATFORM_ROLES = ['super_admin', 'support'];
-const ATTRS = ['id', 'email', 'first_name', 'last_name', 'role', 'is_owner', 'all_tenants_access', 'is_active', 'last_login', 'created_at'];
+const ATTRS = ['id', 'email', 'first_name', 'last_name', 'role', 'is_owner', 'all_tenants_access', 'can_impersonate', 'is_active', 'last_login', 'created_at'];
 
 const platformUserWhere = (extra = {}) => ({ tenant_id: null, role: { [Op.in]: PLATFORM_ROLES }, ...extra });
 
@@ -63,7 +64,8 @@ function normalizeAccess(body, current = {}) {
   }
   const isOwner = role === 'super_admin' && Boolean(body.is_owner ?? current.is_owner);
   const allTenants = isOwner ? true : Boolean(body.all_tenants_access ?? current.all_tenants_access ?? true);
-  return { role, is_owner: isOwner, all_tenants_access: allTenants };
+  const canImpersonate = isOwner ? true : Boolean(body.can_impersonate ?? current.can_impersonate ?? true);
+  return { role, is_owner: isOwner, all_tenants_access: allTenants, can_impersonate: canImpersonate };
 }
 
 async function countOtherActiveOwners(userId) {
