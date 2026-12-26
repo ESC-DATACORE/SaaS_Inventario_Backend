@@ -12,6 +12,7 @@ const WaMessage = sequelize.define('WaMessage', {
   media_url: { type: DataTypes.TEXT, allowNull: true },
   meta_message_id: { type: DataTypes.STRING(128), allowNull: true },
   status: { type: DataTypes.STRING(20), allowNull: true },
+  error_detail: { type: DataTypes.TEXT, allowNull: true },
   sent_by_user_id: { type: DataTypes.UUID, allowNull: true },
   source: { type: DataTypes.STRING(30), allowNull: false, defaultValue: 'api' },
   raw_payload: { type: DataTypes.JSONB, allowNull: true },

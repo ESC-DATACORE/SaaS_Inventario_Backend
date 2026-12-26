@@ -13,6 +13,7 @@ const FALLBACK = Object.freeze({
   NOT_CONNECTED: 'not_connected',
   WINDOW_CLOSED: 'window_closed',
   ERROR: 'error',
+  OWN_NUMBER: 'own_number',
 });
 
 // Lo que Meta dice cuando rechaza el envío: "(#131042) Business eligibility
@@ -40,6 +41,7 @@ async function rememberMetaError(waCloud, tenantId, detail) {
 function fallbackReasonOf(err) {
   if (err.code === 'WA_WINDOW_CLOSED') return FALLBACK.WINDOW_CLOSED;
   if (err.code === 'WA_NOT_CONNECTED') return FALLBACK.NOT_CONNECTED;
+  if (err.code === 'WA_OWN_NUMBER') return FALLBACK.OWN_NUMBER;
   return FALLBACK.ERROR;
 }
 
@@ -116,9 +118,12 @@ async function deliverWhatsApp({
         logger.warn(`[WhatsApp] tenant=${tenantId} plantilla ${template.name} (${template.language || 'es'}) componentes: ${JSON.stringify(template.components || [])}`);
       }
       if (detail) await rememberMetaError(waCloud, tenantId, detail);
+      // Número de la empresa: no es un rechazo de Meta ni lo arregla el texto.
+      const ownNumber = err.code === 'WA_OWN_NUMBER';
+      if (ownNumber) detail = err.message;
       // Plantilla rechazada: si el cliente escribió en las últimas 24 h, el
       // mismo mensaje sale como texto (no necesita plantilla ni se cobra).
-      if (useTemplate) {
+      if (useTemplate && !ownNumber) {
         try {
           const sent = await sendText();
           logger.info(`[WhatsApp] tenant=${tenantId} salió como texto tras fallar la plantilla ${template.name}`);

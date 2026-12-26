@@ -277,9 +277,25 @@ describe('updateMessageStatus', () => {
 
     expect(runWithTenantSchema).toHaveBeenCalledWith('tenant_motos_estrada', expect.any(Function));
     expect(WaMessage.update).toHaveBeenCalledWith(
-      { status: 'delivered' },
+      { status: 'delivered', error_detail: null },
       { where: { tenant_id: TENANT_ID, meta_message_id: 'wamid.ABC' } }
     );
+  });
+
+  it('guarda el motivo cuando Meta marca el mensaje fallido', async () => {
+    Tenant.findByPk.mockResolvedValue({ id: TENANT_ID, schema_name: 'tenant_x' });
+
+    await waCloud.updateMessageStatus({
+      metaMessageId: 'wamid.F',
+      status: 'failed',
+      tenantId: TENANT_ID,
+      errors: [{ code: 131049, title: 'Message failed to send because there were too many messages sent from this phone number in a short period of time', error_data: { details: 'Message failed to send to maintain healthy ecosystem engagement.' } }],
+    });
+
+    const [values] = WaMessage.update.mock.calls[0];
+    expect(values.status).toBe('failed');
+    expect(values.error_detail).toMatch(/cuidar la experiencia del cliente/);
+    expect(values.error_detail).toMatch(/Meta 131049/);
   });
 
   it('actualiza sin schema cuando el tenant vive en public', async () => {
@@ -350,5 +366,31 @@ describe('extractInboundText', () => {
     });
 
     expect(result.body).toBe('Confirmar cita');
+  });
+});
+
+describe('statusErrorDetail', () => {
+  it('sin errores no devuelve nada', () => {
+    expect(waCloud.statusErrorDetail(null)).toBeNull();
+    expect(waCloud.statusErrorDetail([])).toBeNull();
+  });
+
+  it('código desconocido: muestra lo que dice Meta sin repetir', () => {
+    expect(waCloud.statusErrorDetail([{ code: 999, message: 'Algo pasó', error_data: { details: 'Algo pasó' } }]))
+      .toBe('Meta 999: Algo pasó');
+  });
+});
+
+describe('envío al número de la empresa', () => {
+  it('se bloquea antes de llamar a Meta', async () => {
+    TenantMetaConfig.findOne.mockResolvedValue(mockConfigRow({
+      own_phone_number_id: PHONE_ID,
+      own_display_phone: '+57 314 8051056',
+      own_access_token: 'cifrado',
+    }));
+
+    await expect(waCloud.sendTemplateFromTenant({
+      tenantId: TENANT_ID, to: '3148051056', templateName: 'x',
+    })).rejects.toMatchObject({ status: 400, code: 'WA_OWN_NUMBER' });
   });
 });

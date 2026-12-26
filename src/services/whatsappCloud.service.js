@@ -25,10 +25,16 @@ async function getTenantWaConfig(tenantId) {
 }
 
 /** Config + token del número del tenant para hablar con Meta, o error 400. */
-async function getLiveSender(tenantId) {
+async function getLiveSender(tenantId, to = null) {
   const config = await getTenantWaConfig(tenantId);
   if (!config?.own_phone_number_id) {
     throw httpError(400, 'WhatsApp Cloud API no está conectado para este tenant', 'WA_NOT_CONNECTED');
+  }
+  // Un número de empresa no puede escribirse a sí mismo: Meta lo acepta y
+  // luego lo marca fallido, así que se avisa antes de gastar el envío.
+  const own = String(config.own_display_phone || '').replace(/\D/g, '');
+  if (to && own.length >= 10 && String(to).replace(/\D/g, '') === own) {
+    throw httpError(400, 'Ese es el número de WhatsApp de la empresa: no puede enviarse mensajes a sí mismo. Prueba con otro número.', 'WA_OWN_NUMBER');
   }
   const token = await resolveAccessToken(config);
   if (!token) throw httpError(400, 'Token de WhatsApp no disponible', 'WA_NOT_CONNECTED');
@@ -594,7 +600,7 @@ async function sendTemplateFromTenant({
   source = 'api',
 }) {
   to = normalizePhone(to);
-  const { config, token } = await getLiveSender(tenantId);
+  const { config, token } = await getLiveSender(tenantId, to);
   const tenant = await Tenant.findByPk(tenantId);
   components = await withStoredHeaderImage(tenant, templateName, language, components);
   const data = await metaClient.sendWhatsAppTemplate({
@@ -682,7 +688,7 @@ async function sendTextFromTenant({ tenantId, to, body, userId = null, source = 
     };
   }
 
-  const { config, token } = await getLiveSender(tenantId);
+  const { config, token } = await getLiveSender(tenantId, to);
   // Se valida antes de llamar a Meta (que respondería 131047) con el mismo
   // cálculo que el inbox le muestra al asesor.
   const conv = await findOrCreateConversation({ tenantId, schemaName: tenant?.schema_name, phone: to });
@@ -1046,14 +1052,40 @@ async function ingestInboundWhatsApp({
  * evento de socket sí se emitiera. Por eso acá se resuelve el schema del
  * tenant igual que en ingestInboundWhatsApp.
  */
-async function updateMessageStatus({ metaMessageId, status, tenantId }) {
+// Motivos frecuentes por los que Meta marca fallido un mensaje (webhook de
+// estados), en palabras del usuario. Los demás se muestran como los manda Meta.
+const STATUS_ERROR_HINTS = {
+  131026: 'WhatsApp no pudo entregarlo: el número no tiene WhatsApp, no ha aceptado las condiciones recientes o usa una versión muy vieja.',
+  131047: 'Pasaron más de 24 horas desde el último mensaje del cliente: hay que usar una plantilla aprobada.',
+  131049: 'Meta no lo entregó para cuidar la experiencia del cliente (límite de mensajes de empresas a esta persona). Intenta más tarde.',
+  131050: 'El cliente pidió no recibir mensajes de marketing de esta empresa.',
+  131056: 'Demasiados mensajes seguidos al mismo número. Espera un momento.',
+  131042: 'Problema con el método de pago de la cuenta de WhatsApp en Meta.',
+  131053: 'Meta no pudo descargar el archivo adjunto.',
+  130472: 'Meta no lo entregó porque el número está en un experimento de WhatsApp.',
+};
+
+/** Texto del motivo de fallo a partir de `errors[]` del webhook de estados. */
+function statusErrorDetail(errors) {
+  const e = Array.isArray(errors) ? errors[0] : null;
+  if (!e) return null;
+  const meta = [e.message || e.title, e.error_data?.details].filter(Boolean)
+    .filter((v, i, a) => a.indexOf(v) === i).join(' -- ');
+  const hint = STATUS_ERROR_HINTS[e.code];
+  const text = hint ? `${hint} (Meta ${e.code}: ${meta})` : `Meta ${e.code || ''}: ${meta}`.trim();
+  return text.slice(0, 1000);
+}
+
+async function updateMessageStatus({ metaMessageId, status, tenantId, errors = null }) {
   // Sin tenant (número no registrado) no se toca nada: un update solo por
   // meta_message_id podría alcanzar filas de otro tenant en el schema común.
   if (!metaMessageId || !status || !tenantId) return;
   try {
     const { WaMessage } = require('../models');
+    const errorDetail = status === 'failed' ? statusErrorDetail(errors) : null;
+    if (errorDetail) logger.warn(`[WA Cloud] mensaje ${metaMessageId} fallido: ${errorDetail}`);
     const run = async () => WaMessage.update(
-      { status },
+      { status, error_detail: errorDetail },
       { where: { tenant_id: tenantId, meta_message_id: metaMessageId } }
     );
 
@@ -1062,7 +1094,7 @@ async function updateMessageStatus({ metaMessageId, status, tenantId }) {
 
     try {
       const { emitWaTenant } = require('./whatsappNotifications.socket');
-      emitWaTenant(tenantId, 'wa:message-status', { meta_message_id: metaMessageId, status });
+      emitWaTenant(tenantId, 'wa:message-status', { meta_message_id: metaMessageId, status, error_detail: errorDetail });
     } catch (_) { /* socket opcional */ }
   } catch (err) {
     logger.debug?.(`[WA Cloud] status update skip: ${err.message}`);
@@ -1207,7 +1239,7 @@ async function sendMediaFromTenant({
     };
   }
 
-  const { config, token } = await getLiveSender(tenantId);
+  const { config, token } = await getLiveSender(tenantId, to);
   // Antes de gastar la subida del binario a Meta.
   const conv = await findOrCreateConversation({ tenantId, schemaName: tenant?.schema_name, phone: to });
   assertWindowOpen(conv);
@@ -1281,6 +1313,7 @@ async function markReadOnMeta({ tenantId, metaMessageId }) {
 
 module.exports = {
   normalizePhone,
+  statusErrorDetail,
   completeEmbeddedSignup,
   connectWithToken,
   setOwnWebhookVerifyToken,

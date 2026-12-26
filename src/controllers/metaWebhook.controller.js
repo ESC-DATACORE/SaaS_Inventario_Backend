@@ -182,6 +182,7 @@ async function procesarWhatsAppEntry(entry) {
               metaMessageId: status.id,
               status: status.status,
               tenantId: tenantConfig?.tenant_id || null,
+              errors: status.errors || null,
             });
           } catch (err) {
             logger.error(`[Meta WA] Error status ${status.id}: ${err.message}`);

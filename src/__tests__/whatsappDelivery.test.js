@@ -101,6 +101,16 @@ describe('deliverWhatsApp', () => {
     expect(waResponse(res).fallback_detail).toBe('(#132001) Template name does not exist in the translation');
   });
 
+  test('al número de la empresa: avisa el motivo sin reintentar como texto', async () => {
+    waCloud.getWhatsAppStatus.mockResolvedValue(LIVE);
+    const own = Object.assign(new Error('Ese es el número de WhatsApp de la empresa.'), { code: 'WA_OWN_NUMBER' });
+    waCloud.sendTemplateFromTenant.mockRejectedValue(own);
+    const res = await deliverWhatsApp({ tenantId: 't1', to: '573148051056', body: 'hola', template: { name: 'doc' } });
+    expect(res).toMatchObject({ channel: 'wa_me', reason: FALLBACK.OWN_NUMBER, detail: 'Ese es el número de WhatsApp de la empresa.' });
+    expect(waCloud.sendTextFromTenant).not.toHaveBeenCalled();
+    expect(waCloud.getOrCreateTenantWaConfig).not.toHaveBeenCalled();
+  });
+
   test('metaErrorDetail resume el error de Meta y no inventa nada sin respuesta', () => {
     const err = metaError(100, 'Invalid parameter');
     err.response.data.error.error_data = { details: 'Parameter text cannot have new-line' };
