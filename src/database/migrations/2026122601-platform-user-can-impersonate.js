@@ -13,3 +13,6 @@ module.exports = {
     );
   },
   async down(queryInterface) {
+    await queryInterface.sequelize.query(`ALTER TABLE public.users DROP COLUMN IF EXISTS can_impersonate`);
+  },
+};
