@@ -183,6 +183,9 @@ async function procesarWhatsAppEntry(entry) {
               status: status.status,
               tenantId: tenantConfig?.tenant_id || null,
               errors: status.errors || null,
+              pricing: status.pricing || null,
+              phoneNumberId,
+              timestamp: status.timestamp || null,
             });
           } catch (err) {
             logger.error(`[Meta WA] Error status ${status.id}: ${err.message}`);

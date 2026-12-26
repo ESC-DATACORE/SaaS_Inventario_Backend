@@ -1789,6 +1789,13 @@ const confirm = async (req, res) => {
         });
       }
 
+      // WhatsApp automático de la remisión (la factura sale al ser aceptada por la DIAN).
+      if (finalDocType === 'remision') {
+        setImmediate(() => {
+          require('../../services/sales/saleWhatsApp.service').autoSendSaleDocument(tenantId, id);
+        });
+      }
+
       // ── Disparar envío DIAN si quedó como factura ───────────────────────────
       if (finalDocType === 'factura') {
         const finalSale = await Sale.findByPk(id, { include: [{ model: SaleItem, as: 'items' }] });
@@ -2722,79 +2729,18 @@ const generateShareLink = async (req, res) => {
   }
 };
 
-// Enviar PDF por WhatsApp — enlace persistente por venta (sin Cloudinary)
+// Enviar PDF por WhatsApp — enlace persistente por venta (sin Cloudinary).
+// El mensaje lo arma services/sales/saleWhatsApp.service (también lo usa el
+// envío automático al emitir).
 const sendWhatsApp = async (req, res) => {
   try {
-    const { id } = req.params;
-    const tenantId = req.tenant_id;
-
-    const sale = await Sale.findOne({
-      where: { id, tenant_id: tenantId },
-      include: [
-        { model: Customer, as: 'customer' },
-        { model: SaleItem, as: 'items', include: [{ model: Product, as: 'product' }] }
-      ]
+    const { sendSaleDocument } = require('../../services/sales/saleWhatsApp.service');
+    const { sent, pdfUrl } = await sendSaleDocument({
+      tenantId: req.tenant_id, saleId: req.params.id, userId: req.user?.id || null, req,
     });
-    if (!sale) return res.status(404).json({ success: false, message: 'Venta no encontrada' });
-
-    const customerPhone = getCustomerWhatsappNumber(sale.customer) || sale.customer_phone;
-    if (!customerPhone) {
-      return res.status(400).json({ success: false, message: 'El cliente no tiene número de teléfono registrado.' });
-    }
-
-    const tenant = await Tenant.findByPk(tenantId);
-    if (!tenant) return res.status(404).json({ success: false, message: 'Tenant no encontrado' });
-
-    const TYPES = { factura: 'Factura', remision: 'Remisión', cotizacion: 'Cotización' };
-    const docLabel = TYPES[sale.document_type] || 'Cotización';
-    // Mismo criterio que generateShareLink.
-    const isQuote = sale.document_type === 'cotizacion';
-
-    // Token persistente — se genera una sola vez y se reutiliza siempre
-    // (mismo patrón que WorkOrder.share_token / generateShareToken).
-    let token = sale.share_token;
-    const updates = {};
-    if (!token) {
-      token = require('crypto').randomUUID();
-      updates.share_token = token;
-    }
-    // Marca la cotización como "enviada" la primera vez que se comparte.
-    if (isQuote && (!sale.quote_status || sale.quote_status === 'borrador')) {
-      updates.quote_status = 'enviada';
-    }
-    if (Object.keys(updates).length) {
-      await sale.update(updates);
-    }
-
-    // BACKEND_URL puede no estar seteado en algunos entornos -- si falta,
-    // se reconstruye desde el propio request en vez de dejar el link relativo.
-    const backendUrl = backendBaseUrl(req);
-    const frontendUrl = frontendBaseUrl('');
-    const pdfUrl = `${backendUrl}/api/public/pdf/${token}`;
-    // Igual que en generateShareLink: el link compartido por WhatsApp debe
-    // apuntar siempre al frontend, no al endpoint del backend que sirve el
-    // PDF crudo (ver comentario ahí).
-    const documentUrl = publicDocumentUrl(frontendUrl, isQuote, token);
-
-    const total = `$${Number(sale.total_amount).toLocaleString('es-CO')}`;
-    let caption;
-    if (isQuote) {
-      caption = `Hola! Aquí tienes tu ${docLabel} *${sale.sale_number}* de *${tenant.company_name}*.\nTotal: *${total}*\n\n📄 Revisa y aprueba tu cotización aquí:\n${documentUrl}\n\nCualquier duda estamos a tu servicio. 😊`;
-    } else {
-      // Pago en línea (Wompi): si la empresa cobra en línea y queda saldo, va el enlace.
-      const payUrl = await require('../../services/onlinePayments/onlinePayment.service').payUrlIfPayable(sale);
-      const payLine = payUrl ? `\n\n💳 Paga en línea (tarjeta, PSE, Nequi):\n${payUrl}` : '';
-      caption = `Hola! Aquí tienes tu ${docLabel} *${sale.sale_number}* de *${tenant.company_name}*.\nTotal: *${total}*\n\n📄 Consulta tu documento aquí:\n${documentUrl}${payLine}\n\nCualquier duda estamos a tu servicio. 😊`;
-    }
-    const name = greetingName(sale.customer);
-    const template = isQuote
-      ? eventTemplate(tenant, 'sale_quote', [name, sale.sale_number, total], token)
-      : eventTemplate(tenant, 'sale_document', [name, docLabel, sale.sale_number, total], token);
-
-    const sent = await deliverWhatsApp({ tenantId, to: customerPhone, body: caption, template, userId: req.user?.id || null });
     res.json({ success: true, ...waResponse(sent), pdfUrl });
   } catch (error) {
-    logger.error('Error generando enlace WhatsApp:', error);
+    if (!error.status) logger.error('Error generando enlace WhatsApp:', error);
     res.status(error.status || 500).json({ success: false, message: error.status ? error.message : 'Error al generar enlace de WhatsApp' });
   }
 };

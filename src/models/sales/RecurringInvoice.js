@@ -12,6 +12,9 @@ const RecurringInvoice = sequelize.define('RecurringInvoice', {
   name: { type: DataTypes.STRING(200), allowNull: false },
   // [{ product_id, description, quantity, unit_price, discount_percentage }]
   items: { type: DataTypes.JSONB, allowNull: false, defaultValue: [] },
+  // Consumo de WhatsApp de la empresa cliente (services/billing/waUsage.service.js):
+  // none | include (se suma a las líneas) | only (solo el consumo; sin consumo no se factura).
+  wa_usage_mode: { type: DataTypes.STRING(10), allowNull: false, defaultValue: 'none', validate: { isIn: [['none', 'include', 'only']] } },
   frequency_months: { type: DataTypes.INTEGER, allowNull: false, validate: { isIn: [[1, 2, 3, 6, 12]] } },
   billing_day: { type: DataTypes.INTEGER, allowNull: false, validate: { min: 1, max: 28 } },
   start_date: { type: DataTypes.DATEONLY, allowNull: false },
@@ -34,7 +37,7 @@ const RecurringInvoiceRun = sequelize.define('RecurringInvoiceRun', {
   recurring_invoice_id: { type: DataTypes.UUID, allowNull: false },
   period_date: { type: DataTypes.DATEONLY, allowNull: false },
   sale_id: { type: DataTypes.UUID, allowNull: true },
-  status: { type: DataTypes.STRING(12), allowNull: false, defaultValue: 'processing', validate: { isIn: [['processing', 'issued', 'failed']] } },
+  status: { type: DataTypes.STRING(12), allowNull: false, defaultValue: 'processing', validate: { isIn: [['processing', 'issued', 'failed', 'skipped']] } },
   message: { type: DataTypes.TEXT, allowNull: true },
 }, { ...base, tableName: 'recurring_invoice_runs' });
 

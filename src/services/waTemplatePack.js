@@ -330,16 +330,34 @@ async function createPack(tenant) {
   return { created, failed, assigned: [...before.assigned, ...after.assigned], items: after.items };
 }
 
-/** Webhook message_template_status_update: resincroniza y asigna la empresa dueña de la WABA. */
-async function onTemplateStatusUpdate(wabaId) {
+/**
+ * Empresas conectadas a la misma WABA (varias empresas pueden usar números
+ * distintos de una misma cuenta de WhatsApp: las plantillas son de la cuenta
+ * y las comparten).
+ */
+async function tenantsSharingWaba(wabaId) {
+  if (!wabaId) return [];
   const { TenantMetaConfig, Tenant } = require('../models');
-  const config = await TenantMetaConfig.findOne({ where: { own_waba_id: String(wabaId) } });
-  if (!config) return null;
-  const tenant = await Tenant.findByPk(config.tenant_id);
-  if (!tenant) return null;
-  return refreshPack(tenant);
+  const configs = await TenantMetaConfig.findAll({ where: { own_waba_id: String(wabaId), is_active: true } });
+  const ids = [...new Set(configs.map((c) => c.tenant_id))];
+  if (!ids.length) return [];
+  return Tenant.findAll({ where: { id: ids } });
+}
+
+/** Webhook message_template_status_update: resincroniza y asigna en cada empresa de la WABA. */
+async function onTemplateStatusUpdate(wabaId) {
+  const tenants = await tenantsSharingWaba(wabaId);
+  const results = [];
+  for (const tenant of tenants) {
+    try {
+      results.push(await refreshPack(tenant));
+    } catch (err) {
+      logger.warn?.(`[WA plantillas] no se resincronizó ${tenant.id} (WABA ${wabaId}): ${err.message}`);
+    }
+  }
+  return results;
 }
 
 module.exports = {
-  PACK, LANGUAGE, packFor, specOf, buildMetaTemplate, autoAssignPack, packStatus, refreshPack, createPack, onTemplateStatusUpdate,
+  PACK, LANGUAGE, packFor, specOf, buildMetaTemplate, autoAssignPack, packStatus, refreshPack, createPack, onTemplateStatusUpdate, tenantsSharingWaba,
 };

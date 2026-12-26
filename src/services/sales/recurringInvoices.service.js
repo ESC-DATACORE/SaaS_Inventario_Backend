@@ -120,6 +120,7 @@ async function issuePeriod(tenantId, contract, period, userId) {
     return { status: 'failed', sale_id: saleId, message };
   };
 
+  let claim = null;
   try {
     const user = await issuerUser(tenantId, contract);
     if (!user) return fail('No hay un usuario administrador activo a nombre de quien emitir la factura');
@@ -136,15 +137,33 @@ async function issuePeriod(tenantId, contract, period, userId) {
       }
     }
     if (!saleId) {
-      const items = await saleItemsFor(tenantId, contract);
-      const notes = [contract.notes, `${contract.name} — período ${periodLabel(contract, period)}`].filter(Boolean).join('\n');
+      // Consumo de WhatsApp de la empresa cliente hasta el día anterior al período.
+      const waMode = contract.wa_usage_mode || 'none';
+      if (waMode !== 'none') {
+        claim = await claimWaUsage(tenantId, contract, period);
+        if (!claim && waMode === 'only') {
+          const message = 'Sin consumo de WhatsApp en el período: no se factura';
+          await run.update({ status: 'skipped', message });
+          return { status: 'skipped', message };
+        }
+      }
+      const items = waMode === 'only' ? [] : await saleItemsFor(tenantId, contract);
+      const waUsage = claim && require('../billing/waUsage.service');
+      if (claim) items.push(...waUsage.saleItemsForClaim(claim));
+      const notes = [contract.notes, `${contract.name} — período ${periodLabel(contract, period)}`, claim && waUsage.usageNote(claim)].filter(Boolean).join('\n');
       const created = await invoke(salesController.create, {
         ...baseReq,
         body: { customer_id: contract.customer_id, items, notes, document_type: 'factura', payment_terms: contract.credit_days },
       });
-      if (!created.body?.success) return fail(created.body?.message || `No se pudo crear la venta (${created.statusCode})`);
+      if (!created.body?.success) {
+        await releaseClaim(claim);
+        claim = null;
+        return fail(created.body?.message || `No se pudo crear la venta (${created.statusCode})`);
+      }
       saleId = created.body.data?.id;
       await run.update({ sale_id: saleId });
+      if (claim) await waUsage.attachSale(claim.id, saleId);
+      claim = null; // ya pertenece a la venta: un fallo al confirmar no lo devuelve
     }
 
     // 2. Confirmar como factura a crédito (pagado 0) con el plazo del contrato:
@@ -160,8 +179,33 @@ async function issuePeriod(tenantId, contract, period, userId) {
     return { status: 'issued', sale_id: saleId };
   } catch (error) {
     logger.error(`[recurring-invoices] contrato ${contract.id} período ${period}: ${error.message}`);
+    await releaseClaim(claim);
     return fail(error.message);
   }
+}
+
+const dayBefore = (day) => {
+  const d = new Date(`${ymd(day)}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+};
+
+/** Reserva el consumo de WhatsApp de la empresa ligada al cliente del contrato. */
+async function claimWaUsage(tenantId, contract, period) {
+  const waUsage = require('../billing/waUsage.service');
+  const cfg = await waUsage.getWaUsageConfig();
+  if (cfg.billing_tenant_id !== tenantId) throw new Error('El consumo de WhatsApp solo se factura desde la empresa que cobra Pitbox');
+  const client = await waUsage.tenantForBillingCustomer(contract.customer_id);
+  if (!client) throw new Error('El cliente del contrato no está ligado a ninguna empresa de Pitbox (Control de acceso por cartera)');
+  return waUsage.claimUsage({
+    tenantId: client.id, billingTenantId: tenantId, usageTo: dayBefore(period), recurringInvoiceId: contract.id, periodDate: ymd(period),
+  });
+}
+
+async function releaseClaim(claim) {
+  if (!claim) return;
+  await require('../billing/waUsage.service').releaseUsage(claim.id)
+    .catch((err) => logger.error(`[recurring-invoices] no se devolvió el consumo ${claim.id}: ${err.message}`));
 }
 
 /**
@@ -216,4 +260,4 @@ async function runAllTenants() {
   return all;
 }
 
-module.exports = { runDue, runAllTenants, issuePeriod, firstRunDate, addMonths, isOver, periodLabel, FREQUENCIES, colombiaToday };
+module.exports = { dayBefore, runDue, runAllTenants, issuePeriod, firstRunDate, addMonths, isOver, periodLabel, FREQUENCIES, colombiaToday };

@@ -19,6 +19,9 @@ const templateImage = multer({ storage: multer.memoryStorage(), limits: { fileSi
 // admin del tenant, no el resto de roles que sí usan el inbox del día a día
 // (seller/manager, ver waConversationScope.js para su RBAC dentro del inbox).
 router.get('/status', ctrl.getWhatsAppStatus);
+router.get('/usage', checkRole('admin'), ctrl.getUsage);
+router.get('/auto-send', checkRole('admin'), ctrl.getAutoSend);
+router.put('/auto-send', checkRole('admin'), ctrl.setAutoSend);
 router.post('/embedded-signup/complete', checkRole('admin'), ctrl.completeEmbeddedSignup);
 router.post('/connect-token', checkRole('admin'), ctrl.connectWithToken);
 router.put('/webhook-verify-token', checkRole('admin'), ctrl.setWebhookVerifyToken);

@@ -38,8 +38,20 @@ async function contractData(tenantId, body, current = null) {
   if (!out.name) throw bad('Escribe un nombre para el contrato (p. ej. "Plan Taller Básico")');
   out.branch_id = pick('branch_id') || null;
 
-  const items = Array.isArray(pick('items')) ? pick('items') : [];
-  if (!items.length) throw bad('Agrega al menos un producto o servicio');
+  // Consumo de WhatsApp de la empresa cliente (solo en la empresa que factura Pitbox).
+  out.wa_usage_mode = pick('wa_usage_mode') || 'none';
+  if (!['none', 'include', 'only'].includes(out.wa_usage_mode)) throw bad('Opción de consumo de WhatsApp inválida');
+  if (out.wa_usage_mode !== 'none') {
+    const waUsage = require('../../services/billing/waUsage.service');
+    const cfg = await waUsage.getWaUsageConfig();
+    if (cfg.billing_tenant_id !== tenantId) throw bad('El consumo de WhatsApp solo se cobra desde la empresa que factura Pitbox');
+    const client = await waUsage.tenantForBillingCustomer(out.customer_id);
+    if (!client) throw bad('Este cliente no está ligado a ninguna empresa de Pitbox. Lígalo en Superadmin → Control de acceso por cartera.');
+  }
+
+  // "Solo consumo": la factura lleva únicamente el consumo de WhatsApp.
+  const items = out.wa_usage_mode === 'only' ? [] : (Array.isArray(pick('items')) ? pick('items') : []);
+  if (!items.length && out.wa_usage_mode !== 'only') throw bad('Agrega al menos un producto o servicio');
   const ids = items.map((i) => i.product_id).filter(Boolean);
   const products = await Product.findAll({ where: { id: ids, tenant_id: tenantId }, attributes: ['id', 'name'] });
   const byId = new Map(products.map((p) => [p.id, p]));
@@ -71,6 +83,27 @@ async function contractData(tenantId, body, current = null) {
   out.notes = pick('notes') || null;
   return out;
 }
+
+// GET /api/sales/recurring/wa-usage — ¿esta empresa puede cobrar consumo de
+// WhatsApp? Solo la que factura Pitbox; trae qué clientes están ligados a una empresa.
+exports.waUsageInfo = async (req, res) => {
+  try {
+    const waUsage = require('../../services/billing/waUsage.service');
+    const cfg = await waUsage.getWaUsageConfig();
+    const available = !!cfg.billing_tenant_id && cfg.billing_tenant_id === req.tenant_id;
+    let linked = [];
+    if (available) {
+      const { Tenant } = require('../../models');
+      const { Op } = require('sequelize');
+      const tenants = await Tenant.findAll({ where: { billing_customer_id: { [Op.ne]: null } }, attributes: ['company_name', 'billing_customer_id'] });
+      linked = tenants.map((t) => ({ customer_id: t.billing_customer_id, company_name: t.company_name }));
+    }
+    res.json({ success: true, data: { available, rates: available ? cfg.rates : null, linked } });
+  } catch (err) {
+    logger.error('[recurring] wa-usage:', err.message);
+    res.status(500).json({ success: false, message: 'Error consultando el consumo de WhatsApp' });
+  }
+};
 
 // GET /api/sales/recurring
 exports.list = async (req, res) => {

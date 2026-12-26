@@ -508,6 +508,23 @@ async function deleteMessageTemplate({ wabaId, accessToken, name }) {
 }
 
 /**
+ * Costo de los mensajes de una WABA en un rango (pricing_analytics de Meta),
+ * por número y categoría. Devuelve los data_points tal como los manda Meta:
+ * [{ start, end, phone_number, pricing_category, pricing_type, volume, cost }].
+ * `cost` viene en la moneda de la cuenta (USD para Colombia).
+ */
+async function getPricingAnalytics({ wabaId, accessToken, start, end, granularity = 'MONTHLY' }) {
+  const field = `pricing_analytics.start(${Math.floor(start)}).end(${Math.floor(end)})`
+    + `.granularity(${granularity}).dimensions(["PRICING_CATEGORY","PHONE","PRICING_TYPE"])`;
+  const { data } = await axios.get(`${GRAPH_BASE_URL}/${wabaId}`, {
+    params: { fields: field },
+    headers: { Authorization: `Bearer ${accessToken}` },
+    timeout: 20000,
+  });
+  return (data?.pricing_analytics?.data || []).flatMap((d) => d.data_points || []);
+}
+
+/**
  * Inspecciona un access token contra la App de Pitbox.
  *
  * Se usa al conectar un número con token PERMANENTE (System User): permite
@@ -623,6 +640,7 @@ async function subscribeAppToWaba(wabaId, accessToken) {
 }
 
 module.exports = {
+  getPricingAnalytics,
   registerPhoneNumber,
   GRAPH_BASE_URL,
   GRAPH_VERSION,

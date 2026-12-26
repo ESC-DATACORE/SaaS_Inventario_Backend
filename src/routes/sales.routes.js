@@ -15,6 +15,7 @@ const recurring = require('../controllers/sales/recurringInvoices.controller');
 const recurringStaff = checkRole('admin', 'manager', 'accountant', 'super_admin');
 router.get('/recurring', recurring.list);
 router.get('/recurring/preview', recurring.preview);
+router.get('/recurring/wa-usage', recurring.waUsageInfo);
 router.get('/recurring/:id', recurring.get);
 router.post('/recurring', recurringStaff, recurring.create);
 router.put('/recurring/:id', recurringStaff, recurring.update);

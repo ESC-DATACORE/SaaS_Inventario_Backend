@@ -120,4 +120,39 @@ async function evaluateTenant(req, res) {
   } catch (err) { fail(res, err, 'evaluateTenant'); }
 }
 
-module.exports = { status, statement, refresh, publicStatement, publicRefresh, getConfig, saveConfig, searchCustomers, saveTenant, evaluateTenant };
+// ───────────────────────────────────────────── consumo de WhatsApp (superadmin)
+
+const waUsage = () => require('../../services/billing/waUsage.service');
+
+async function getWaUsage(req, res) {
+  try {
+    const cfg = await waUsage().getWaUsageConfig();
+    res.json({ success: true, data: { config: cfg, products: await waUsage().describeProducts(cfg.products) } });
+  } catch (err) { fail(res, err, 'getWaUsage'); }
+}
+
+async function saveWaUsage(req, res) {
+  try {
+    const cfg = await waUsage().saveWaUsageConfig(req.body || {});
+    audit({ user_id: req.user?.id, action: 'billing_access.wa_usage', entity: 'platform_billing_config', changes: cfg, req });
+    res.json({ success: true, data: { config: cfg, products: await waUsage().describeProducts(cfg.products) } });
+  } catch (err) { fail(res, err, 'saveWaUsage'); }
+}
+
+async function searchWaUsageProducts(req, res) {
+  try {
+    res.json({ success: true, data: await waUsage().searchBillingProducts(req.query.q) });
+  } catch (err) { fail(res, err, 'searchWaUsageProducts'); }
+}
+
+async function waUsageMargin(req, res) {
+  try {
+    const { tenantScopeWhere } = require('../../middleware/platformScope');
+    res.json({ success: true, data: await waUsage().marginReport(req.query.month || undefined, { tenantWhere: tenantScopeWhere(req) }) });
+  } catch (err) { fail(res, err, 'waUsageMargin'); }
+}
+
+module.exports = {
+  status, statement, refresh, publicStatement, publicRefresh, getConfig, saveConfig, searchCustomers, saveTenant, evaluateTenant,
+  getWaUsage, saveWaUsage, searchWaUsageProducts, waUsageMargin,
+};

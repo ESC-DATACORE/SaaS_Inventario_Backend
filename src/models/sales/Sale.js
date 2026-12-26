@@ -218,6 +218,9 @@ const Sale = sequelize.define('Sale', {
     unique: true,
     comment: 'Token persistente para el link público del PDF (cotización/factura/remisión) — mismo patrón que WorkOrder.share_token',
   },
+  // Envío automático por WhatsApp al emitir (services/sales/saleWhatsApp.service.js).
+  wa_auto_sent_at: { type: DataTypes.DATE, allowNull: true },
+  wa_auto_error: { type: DataTypes.TEXT, allowNull: true },
   // ── Ciclo de vida de cotizaciones (document_type='cotizacion') ───────
   quote_status: {
     type: DataTypes.ENUM('borrador', 'enviada', 'aprobada', 'parcial', 'rechazada', 'vencida', 'contratada', 'facturada', 'cerrada'),

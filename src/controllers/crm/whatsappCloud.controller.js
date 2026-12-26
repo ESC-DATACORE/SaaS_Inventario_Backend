@@ -870,6 +870,54 @@ const sendConversationMedia = async (req, res) => {
   }
 };
 
+/** GET/PUT /whatsapp-cloud/auto-send — enviar facturas y remisiones al emitirlas. */
+async function getAutoSend(req, res) {
+  try {
+    const tenant = await Tenant.findByPk(req.tenant_id, { attributes: ['id', 'business_config'] });
+    res.json({ success: true, data: { enabled: tenant?.business_config?.whatsapp_auto_send_documents === true } });
+  } catch (error) {
+    packError(res, error, 'No se pudo consultar el envío automático');
+  }
+}
+
+async function setAutoSend(req, res) {
+  try {
+    const tenant = await Tenant.findByPk(req.tenant_id);
+    const enabled = req.body?.enabled === true;
+    await tenant.update({ business_config: { ...(tenant.business_config || {}), whatsapp_auto_send_documents: enabled } });
+    res.json({ success: true, data: { enabled } });
+  } catch (error) {
+    packError(res, error, 'No se pudo guardar el envío automático');
+  }
+}
+
+/**
+ * GET /whatsapp-cloud/usage?month=YYYY-MM — mensajes que Meta cobró este mes.
+ * El valor solo se muestra si Pitbox le cobra el consumo a la empresa
+ * (ligada a su cliente en la empresa que factura).
+ */
+async function getUsage(req, res) {
+  try {
+    const waUsage = require('../../services/billing/waUsage.service');
+    const tenant = await Tenant.findByPk(req.tenant_id, { attributes: ['id', 'billing_customer_id'] });
+    const usage = await waUsage.monthUsage(req.tenant_id, req.query.month || undefined);
+    const charged = !!tenant?.billing_customer_id;
+    res.json({
+      success: true,
+      data: {
+        month: usage.month,
+        messages: usage.messages,
+        billed_messages: usage.billed_messages,
+        charged,
+        total: charged ? usage.total : null,
+        lines: usage.lines.map((l) => (charged ? l : { category: l.category, label: l.label, messages: l.messages })),
+      },
+    });
+  } catch (error) {
+    packError(res, error, 'No se pudo consultar el consumo de WhatsApp');
+  }
+}
+
 module.exports = {
   getWhatsAppStatus,
   completeEmbeddedSignup,
@@ -892,6 +940,9 @@ module.exports = {
   getTemplatePack,
   createTemplatePack,
   createTemplate,
+  getUsage,
+  getAutoSend,
+  setAutoSend,
   deleteTemplate,
   createReminder,
   listReminders,

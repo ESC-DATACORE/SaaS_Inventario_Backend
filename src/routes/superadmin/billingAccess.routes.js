@@ -12,5 +12,10 @@ router.put('/config', checkPermission('superadmin.manage_all'), ctrl.saveConfig)
 router.get('/customers', checkPermission('superadmin.view_all'), ctrl.searchCustomers);
 router.put('/tenants/:tenantId', checkPermission('superadmin.manage_all'), ctrl.saveTenant);
 router.post('/tenants/:tenantId/evaluate', checkPermission('superadmin.manage_all'), ctrl.evaluateTenant);
+// Consumo de WhatsApp: tarifas, productos con que se cobra y margen contra Meta.
+router.get('/wa-usage', checkPermission('superadmin.view_all'), ctrl.getWaUsage);
+router.put('/wa-usage', checkPermission('superadmin.manage_all'), ctrl.saveWaUsage);
+router.get('/wa-usage/products', checkPermission('superadmin.view_all'), ctrl.searchWaUsageProducts);
+router.get('/wa-usage/margin', checkPermission('superadmin.view_all'), ctrl.waUsageMargin);
 
 module.exports = router;

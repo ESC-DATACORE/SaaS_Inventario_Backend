@@ -1076,7 +1076,9 @@ function statusErrorDetail(errors) {
   return text.slice(0, 1000);
 }
 
-async function updateMessageStatus({ metaMessageId, status, tenantId, errors = null }) {
+async function updateMessageStatus({
+  metaMessageId, status, tenantId, errors = null, pricing = null, phoneNumberId = '', timestamp = null,
+}) {
   // Sin tenant (número no registrado) no se toca nada: un update solo por
   // meta_message_id podría alcanzar filas de otro tenant en el schema común.
   if (!metaMessageId || !status || !tenantId) return;
@@ -1084,13 +1086,29 @@ async function updateMessageStatus({ metaMessageId, status, tenantId, errors = n
     const { WaMessage } = require('../models');
     const errorDetail = status === 'failed' ? statusErrorDetail(errors) : null;
     if (errorDetail) logger.warn(`[WA Cloud] mensaje ${metaMessageId} fallido: ${errorDetail}`);
-    const run = async () => WaMessage.update(
-      { status, error_detail: errorDetail },
-      { where: { tenant_id: tenantId, meta_message_id: metaMessageId } }
-    );
+    // Mensaje que Meta cobra: se cuenta una sola vez (sent, delivered y read
+    // traen el mismo pricing; el primero que marca la fila lo suma al consumo).
+    const billable = status !== 'failed' && pricing?.billable === true && pricing?.category;
+    const run = async () => {
+      await WaMessage.update(
+        { status, error_detail: errorDetail },
+        { where: { tenant_id: tenantId, meta_message_id: metaMessageId } }
+      );
+      if (!billable) return 0;
+      const [marked] = await WaMessage.update(
+        { pricing_category: String(pricing.category).slice(0, 30), billable: true },
+        { where: { tenant_id: tenantId, meta_message_id: metaMessageId, pricing_category: null } }
+      );
+      return marked;
+    };
 
     const tenant = await Tenant.findByPk(tenantId);
-    await (tenant?.schema_name ? runWithTenantSchema(tenant.schema_name, run) : run());
+    const marked = await (tenant?.schema_name ? runWithTenantSchema(tenant.schema_name, run) : run());
+    if (marked > 0) {
+      await require('./billing/waUsage.service').recordBillable({
+        tenantId, phoneNumberId, category: pricing.category, at: timestamp,
+      }).catch((err) => logger.warn(`[WA Cloud] consumo de ${metaMessageId} sin registrar: ${err.message}`));
+    }
 
     try {
       const { emitWaTenant } = require('./whatsappNotifications.socket');

@@ -298,6 +298,26 @@ describe('updateMessageStatus', () => {
     expect(values.error_detail).toMatch(/Meta 131049/);
   });
 
+  it('mensaje cobrado por Meta: se cuenta una sola vez en el consumo', async () => {
+    jest.doMock('../services/billing/waUsage.service', () => ({ recordBillable: jest.fn().mockResolvedValue() }));
+    const waUsage = require('../services/billing/waUsage.service');
+    Tenant.findByPk.mockResolvedValue({ id: TENANT_ID, schema_name: 'tenant_x' });
+    const pricing = { billable: true, category: 'utility', pricing_model: 'PMP' };
+
+    WaMessage.update.mockResolvedValueOnce([1]).mockResolvedValueOnce([1]);
+    await waCloud.updateMessageStatus({ metaMessageId: 'wamid.P', status: 'sent', tenantId: TENANT_ID, pricing, phoneNumberId: 'PN', timestamp: '1798000000' });
+    expect(WaMessage.update).toHaveBeenLastCalledWith(
+      { pricing_category: 'utility', billable: true },
+      { where: { tenant_id: TENANT_ID, meta_message_id: 'wamid.P', pricing_category: null } },
+    );
+    expect(waUsage.recordBillable).toHaveBeenCalledWith({ tenantId: TENANT_ID, phoneNumberId: 'PN', category: 'utility', at: '1798000000' });
+
+    // delivered con el mismo pricing: la fila ya estaba marcada, no suma.
+    WaMessage.update.mockResolvedValueOnce([1]).mockResolvedValueOnce([0]);
+    await waCloud.updateMessageStatus({ metaMessageId: 'wamid.P', status: 'delivered', tenantId: TENANT_ID, pricing, phoneNumberId: 'PN' });
+    expect(waUsage.recordBillable).toHaveBeenCalledTimes(1);
+  });
+
   it('actualiza sin schema cuando el tenant vive en public', async () => {
     Tenant.findByPk.mockResolvedValue({ id: TENANT_ID, schema_name: null });
 

@@ -290,15 +290,25 @@ async function deleteCustomTemplate(tenant, name) {
     throw httpError(409, 'Esta plantilla está asignada a un mensaje de Pitbox. Quítala de "Plantillas por mensaje" antes de eliminarla.');
   }
   const { config, token } = await liveSender(tenant);
+  // La plantilla es de la cuenta de WhatsApp: otra empresa con un número de la
+  // misma cuenta puede tenerla asignada.
+  const { tenantsSharingWaba } = require('./waTemplatePack');
+  const sharing = (await tenantsSharingWaba(config.own_waba_id)).filter((t) => t.id !== tenant.id);
+  const user = sharing.find((t) => assignedNames(t).has(name));
+  if (user) {
+    throw httpError(409, `Esta plantilla la usa otra empresa que comparte la cuenta de WhatsApp (${user.company_name || 'otra empresa'}). Quítala allá antes de eliminarla.`);
+  }
   try {
     await metaClient.deleteMessageTemplate({ wabaId: config.own_waba_id, accessToken: token, name });
   } catch (e) {
     throw httpError(400, `Meta no eliminó la plantilla: ${metaMessage(e)}`);
   }
-  await withTenantSchema(tenant, () => WaTemplate.update(
-    { status: 'DELETED', last_synced_at: new Date() },
-    { where: { tenant_id: tenant.id, name } },
-  ));
+  for (const t of [tenant, ...sharing]) {
+    await withTenantSchema(t, () => WaTemplate.update(
+      { status: 'DELETED', last_synced_at: new Date() },
+      { where: { tenant_id: t.id, name } },
+    ));
+  }
   return { deleted: name };
 }
 

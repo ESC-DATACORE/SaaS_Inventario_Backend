@@ -367,6 +367,14 @@ async function sendInvoiceToDian(sale, tenant) {
       });
     }
 
+    // WhatsApp automático al cliente (si la empresa lo activó): con la factura
+    // ya aceptada, el documento tiene CUFE y QR. Igual que el correo, no en simulación.
+    if (accepted && !isSimulation(tenant)) {
+      setImmediate(() => {
+        require('../sales/saleWhatsApp.service').autoSendSaleDocument(tenant.id, sale.id);
+      });
+    }
+
     return { sent: true, accepted, invoiceNumber, cufe, dianStatus, dianResponse };
 
   } catch (error) {
