@@ -67,6 +67,14 @@ const JOBS = [
     run: async () => require('../services/billing/billingAccess.service').runAll({ notify: false }),
   },
   {
+    // Calendario tributario: correo 7 y 3 días antes de cada vencimiento y
+    // aviso si se vence sin marcar como presentado.
+    name: 'tax-calendar-reminders',
+    schedule: '30 7 * * *',
+    leaseTtlMs: 20 * 60 * 1000,
+    run: async () => require('../services/tax/taxCalendar.service').runReminders(),
+  },
+  {
     name: 'vehicle-reminders',
     schedule: '0 8 * * *', // 8:00am hora Colombia -- se interpreta en America/Bogota (ver timezone abajo)
     run: async () => {

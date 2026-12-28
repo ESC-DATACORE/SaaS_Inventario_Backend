@@ -28,6 +28,7 @@ const bankReconciliationCtrl = require('../../controllers/accounting/bankReconci
 const exogenaCtrl = require('../../controllers/accounting/exogena.controller');
 const accountMigrationsCtrl = require('../../controllers/accounting/accountMigrations.controller');
 const icaCtrl = require('../../controllers/accounting/ica.controller');
+const taxCalendarCtrl = require('../../controllers/accounting/taxCalendar.controller');
 const simple2593Ctrl = require('../../controllers/accounting/simple2593.controller');
 const deferredRevenueCtrl = require('../../controllers/accounting/deferredRevenue.controller');
 const ivaProrrateoCtrl = require('../../controllers/accounting/ivaProrrateo.controller');
@@ -94,6 +95,14 @@ router.patch('/ica/settlements/:id/void', accountingStaff, icaCtrl.voidSettlemen
 // Ingresos diferidos (anualidades, semestralidades): lista y amortización manual
 router.get('/deferred-revenues', deferredRevenueCtrl.list);
 router.post('/deferred-revenues/amortize', accountingStaff, deferredRevenueCtrl.amortize);
+
+// Calendario tributario: DIAN calculado por reglas + obligaciones propias de la empresa
+router.get('/tax-calendar', taxCalendarCtrl.list);
+router.get('/tax-calendar/setup', taxCalendarCtrl.getSetup);
+router.put('/tax-calendar/setup', accountingStaff, taxCalendarCtrl.saveSetup);
+router.post('/tax-calendar/items', accountingStaff, taxCalendarCtrl.createCustom);
+router.patch('/tax-calendar/items/:id', accountingStaff, taxCalendarCtrl.update);
+router.delete('/tax-calendar/items/:id', accountingStaff, taxCalendarCtrl.remove);
 
 // Formulario 2593 — Recibo electrónico del SIMPLE (cálculo por bimestre; escritura solo contabilidad)
 router.get('/simple-2593', simple2593Ctrl.get);

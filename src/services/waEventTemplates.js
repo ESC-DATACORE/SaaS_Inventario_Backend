@@ -87,6 +87,16 @@ const EVENTS = Object.freeze({
     bodyVars: ['nombre de la empresa', 'saldo', 'fecha de corte'],
     path: '/estado-cuenta/',
   },
+  // Calendario tributario (services/tax/taxCalendar.service.js): aviso a
+  // admin y contador de cada empresa, 7 y 3 días antes y al vencerse. Como el
+  // cobro, sale por la línea de la empresa que factura (ESC DATACORE).
+  tax_calendar_reminder: {
+    group: 'Ventas',
+    module: 'sales',
+    label: 'Recordatorio del calendario tributario (a las empresas clientes)',
+    bodyVars: ['nombre de la persona', 'nombre de la empresa', 'obligaciones y fechas'],
+    path: null,
+  },
   appointment_confirmacion: { group: 'Citas', module: 'workshop', label: 'Cita confirmada', bodyVars: APPOINTMENT_VARS, path: null },
   appointment_recordatorio: { group: 'Citas', module: 'workshop', label: 'Recordatorio de cita', bodyVars: APPOINTMENT_VARS, path: null },
   appointment_reagendamiento: { group: 'Citas', module: 'workshop', label: 'Cita reagendada', bodyVars: APPOINTMENT_VARS, path: null },

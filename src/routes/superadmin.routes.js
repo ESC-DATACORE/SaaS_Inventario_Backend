@@ -44,6 +44,9 @@ router.use('/impulsa-config', require('./superadmin/impulsa.routes'));
 // Control de acceso por cartera (cobro del servicio desde ESC DATACORE)
 router.use('/billing-access', require('./superadmin/billingAccess.routes'));
 
+// Calendario tributario central (fechas DIAN por reglas + correcciones por año)
+router.use('/tax-calendar', require('./superadmin/taxCalendar.routes'));
+
 const Tenant = require('../models/Tenant');
 const User = require('../models/User');
 const { TENANT_ROLES } = require('../config/permissions.catalog');
