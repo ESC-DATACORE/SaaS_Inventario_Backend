@@ -43,8 +43,11 @@ const PACK = [
     example: ['Laura', 'OT-000123', 'ABC123', 'https://pitbox.esc-datacore.com/ot/ejemplo'],
   },
   {
-    key: 'vehicle_portal', target: { event: 'vehicle_portal' }, name: 'pitbox_hoja_vida_vehiculo',
-    body: 'Hola {{1}}, aquí puedes consultar la hoja de vida de tu vehículo de placa {{2}}: historial de servicios, documentos y más.',
+    // v1 (pitbox_hoja_vida_vehiculo) Meta la pasó a marketing por "y más":
+    // esta la reemplaza en el envío al aprobarse (replaces).
+    key: 'vehicle_portal', target: { event: 'vehicle_portal' }, name: 'pitbox_hoja_vida_vehiculo_v2',
+    replaces: ['pitbox_hoja_vida_vehiculo'],
+    body: 'Hola {{1}}, te enviamos el enlace a la hoja de vida del vehículo de placa {{2}}, con los servicios realizados y los documentos registrados en nuestro taller.',
     example: ['Laura', 'ABC123'], button: 'Ver hoja de vida',
   },
   {
@@ -230,7 +233,9 @@ async function autoAssignPack(tenant, modules) {
     const mine = byKey.get(`${item.name}|${LANGUAGE}`);
     if (!mine) continue;
     const cur = currentAssignment(tenant, item);
-    if (cur && byKey.has(`${cur.name}|${cur.language || LANGUAGE}`)) continue; // ya tiene una aprobada
+    // Ya tiene una aprobada, salvo que sea una versión anterior de esta del paquete.
+    const legacy = cur && (item.replaces || []).includes(cur.name);
+    if (cur && !legacy && byKey.has(`${cur.name}|${cur.language || LANGUAGE}`)) continue;
     try {
       if (item.target.event) {
         if (checkTemplate(item.target.event, mine).error) continue;

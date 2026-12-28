@@ -91,4 +91,15 @@ describe('autoAssignPack', () => {
     expect(await autoAssignPack(tenant, ['sales', 'workshop'])).toEqual(['work_order_status']);
     expect(tenant.business_config.whatsapp_templates.work_order_status.name).toBe('pitbox_estado_orden');
   });
+
+  test('la versión nueva del paquete reemplaza a la anterior aunque siga aprobada (Meta la pasó a marketing)', async () => {
+    const v2 = approved('vehicle_portal');
+    const v1 = { ...v2, name: 'pitbox_hoja_vida_vehiculo', category: 'MARKETING' };
+    const rows = [v1, v2];
+    WaTemplate.findAll.mockResolvedValue(rows);
+    WaTemplate.findOne.mockImplementation(async ({ where }) => rows.find((r) => r.name === where.name) || null);
+    const tenant = tenantWith({ whatsapp_templates: { vehicle_portal: { name: 'pitbox_hoja_vida_vehiculo', language: 'es', button_index: 0 } } });
+    expect(await autoAssignPack(tenant, ['sales', 'workshop'])).toContain('vehicle_portal');
+    expect(tenant.business_config.whatsapp_templates.vehicle_portal.name).toBe('pitbox_hoja_vida_vehiculo_v2');
+  });
 });
