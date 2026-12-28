@@ -89,17 +89,20 @@ function boxedText(doc, C, title, text, y, width, size = 7.5) {
   return drawTextBox(doc, title, text, y, { x: MARGIN, width, size, gap: 6 });
 }
 
+// Todas las líneas (también las pendientes y las no aprobadas): el cliente
+// ve el servicio completo y qué está aprobado antes de aprobar.
 function printableItems(order) {
+  const { itemApproval, groupApproval } = require('./workOrderApproval');
   const out = [];
-  const items = (order.items || []).filter((i) => (i.approval_status || 'aprobado') !== 'rechazado');
-  for (const entry of groupComboLines(items)) {
+  const line = (it, name) => ({ code: it.product_sku || it.product?.sku || '', name, qty: it.quantity, unit: Number(it.total || 0) / (Number(it.quantity) || 1), total: it.total, approval: itemApproval(it) });
+  for (const entry of groupComboLines(order.items || [])) {
     if (entry.type === 'line') {
       const it = entry.item;
-      out.push({ code: it.product_sku || it.product?.sku || '', name: it.product_name || it.product?.name || '', qty: it.quantity, unit: Number(it.total || 0) / (Number(it.quantity) || 1), total: it.total, pending: it.approval_status === 'pendiente' });
+      out.push(line(it, it.product_name || it.product?.name || ''));
     } else if (!entry.showBreakdown) {
-      out.push({ code: '', name: entry.name, qty: entry.quantity, unit: Number(entry.total || 0) / (Number(entry.quantity) || 1), total: entry.total });
+      out.push({ code: '', name: entry.name, qty: entry.quantity, unit: Number(entry.total || 0) / (Number(entry.quantity) || 1), total: entry.total, approval: groupApproval(entry.items) });
     } else {
-      entry.items.forEach((it) => out.push({ code: it.product_sku || it.product?.sku || '', name: `${entry.name} · ${it.product_name || it.product?.name || ''}`, qty: it.quantity, unit: Number(it.total || 0) / (Number(it.quantity) || 1), total: it.total }));
+      entry.items.forEach((it) => out.push(line(it, `${entry.name} · ${it.product_name || it.product?.name || ''}`)));
     }
   }
   return out;
@@ -108,9 +111,16 @@ function printableItems(order) {
 function drawItemsTable(doc, C, order, y, width, showPrices) {
   const items = printableItems(order);
   if (!items.length) return y;
+  const { approvalSummary, APPROVAL_LABEL } = require('./workOrderApproval');
+  const summary = approvalSummary(order);
+  const showApproval = summary.hasNonApproved;
+  const AP_W = showApproval ? 40 : 0;
   const cols = showPrices
-    ? [['Item', 28, 'center'], ['Código', 80, 'left'], ['Referencia', width - 28 - 80 - 50 - 80 - 80, 'left'], ['Cantidad', 50, 'center'], ['Vlr. Unitario', 80, 'right'], ['Total Item', 80, 'right']]
-    : [['Item', 28, 'center'], ['Código', 90, 'left'], ['Referencia', width - 28 - 90 - 60, 'left'], ['Cantidad', 60, 'center']];
+    ? [['Item', 28, 'center'], ['Código', 80, 'left'], ['Referencia', width - 28 - 80 - 50 - 80 - 80 - AP_W, 'left'], ['Cantidad', 50, 'center'], ['Vlr. Unitario', 80, 'right'], ['Total Item', 80, 'right']]
+    : [['Item', 28, 'center'], ['Código', 90, 'left'], ['Referencia', width - 28 - 90 - 60 - AP_W, 'left'], ['Cantidad', 60, 'center']];
+  // Columna "Aprob." (Sí / Pend. / No) antes de los valores, solo si hay
+  // líneas sin aprobar.
+  if (showApproval) cols.splice(4, 0, ['Aprob.', AP_W, 'center']);
   const ROW_H = 13;
   const header = () => {
     let x = MARGIN;
@@ -124,7 +134,8 @@ function drawItemsTable(doc, C, order, y, width, showPrices) {
   header();
   items.forEach((it, idx) => {
     if (y + ROW_H > BOTTOM - 20) { doc.addPage(); y = MARGIN; header(); }
-    const values = [String(idx + 1), it.code, it.pending ? `${it.name} (pendiente de aprobación)` : it.name, Number(it.qty || 0).toLocaleString('es-CO'), COP(it.unit), COP(it.total)];
+    const values = [String(idx + 1), it.code, it.name, Number(it.qty || 0).toLocaleString('es-CO'), COP(it.unit), COP(it.total)];
+    if (showApproval) values.splice(4, 0, APPROVAL_LABEL[it.approval] || '');
     let x = MARGIN;
     cols.forEach(([, w, align], i) => {
       doc.rect(x, y, w, ROW_H).strokeColor(C.dark).lineWidth(0.5).stroke();
@@ -136,12 +147,26 @@ function drawItemsTable(doc, C, order, y, width, showPrices) {
   if (showPrices) {
     const lastW = cols[cols.length - 1][1];
     const labelW = cols[cols.length - 2][1];
-    const lx = MARGIN + width - lastW - labelW;
-    doc.rect(lx, y, labelW, ROW_H).stroke();
-    doc.rect(lx + labelW, y, lastW, ROW_H).stroke();
-    doc.font('Helvetica-Bold').fontSize(8).text('TOTAL', lx + 3, y + 3, { width: labelW - 6, align: 'right' });
-    doc.text(COP(order.total_amount), lx + labelW + 3, y + 3, { width: lastW - 6, align: 'right' });
-    y += ROW_H;
+    // Con líneas sin aprobar: total del servicio completo y su desglose; lo
+    // que se cobra es lo aprobado (total de la OT).
+    const rows = showApproval
+      ? [
+        ['TOTAL SERVICIO', summary.service],
+        ['APROBADO', summary.approved],
+        summary.pending > 0 ? ['PEND. APROBACIÓN', summary.pending] : null,
+        summary.rejected > 0 ? ['NO APROBADO', summary.rejected] : null,
+      ].filter(Boolean)
+      : [['TOTAL', order.total_amount]];
+    const wideLabel = showApproval ? labelW + AP_W : labelW;
+    const llx = MARGIN + width - lastW - wideLabel;
+    rows.forEach(([label, value]) => {
+      if (y + ROW_H > BOTTOM - 20) { doc.addPage(); y = MARGIN; }
+      doc.rect(llx, y, wideLabel, ROW_H).strokeColor(C.dark).lineWidth(0.5).stroke();
+      doc.rect(llx + wideLabel, y, lastW, ROW_H).stroke();
+      doc.font('Helvetica-Bold').fontSize(7.5).fillColor(C.dark).text(label, llx + 3, y + 3, { width: wideLabel - 6, align: 'right' });
+      doc.text(COP(value), llx + wideLabel + 3, y + 3, { width: lastW - 6, align: 'right' });
+      y += ROW_H;
+    });
   }
   return y + 6;
 }

@@ -52,6 +52,7 @@ router.post('/:id/confirm',       salesController.confirm);
 router.post('/:id/cancel',        salesController.cancel);
 // Vendedor de la venta (comisión): editable en cualquier estado por gerencia/contabilidad.
 router.patch('/:id/seller',       checkRole('admin', 'manager', 'accountant', 'super_admin'), salesController.setSeller);
+router.patch('/:id/technician',   checkRole('admin', 'manager', 'accountant', 'super_admin'), salesController.setTechnician);
 router.post('/:id/payments',      salesController.registerPayment);
 router.post('/:id/payment-reminders', salesController.registerPaymentReminder);
 // Retenciones que practicó el cliente (abono sin caja)

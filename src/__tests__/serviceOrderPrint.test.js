@@ -79,7 +79,7 @@ describe('resolveConditions', () => {
 });
 
 describe('printableItems', () => {
-  test('sin rechazados; valor unitario = total / cantidad (con IVA)', () => {
+  test('todas las líneas con su estado; valor unitario = total / cantidad (con IVA)', () => {
     const items = printableItems({
       items: [
         { id: 'a', product_name: 'Aceite', quantity: 2, unit_price: 50000, total: 119000, approval_status: 'aprobado', product: { sku: 'RP-1' } },
@@ -87,8 +87,26 @@ describe('printableItems', () => {
         { id: 'c', product_name: 'Pendiente', quantity: 1, unit_price: 10, total: 10, approval_status: 'pendiente' },
       ],
     });
-    expect(items.map((i) => i.name)).toEqual(['Aceite', 'Pendiente']);
-    expect(items[0]).toMatchObject({ code: 'RP-1', unit: 59500, total: 119000 });
-    expect(items[1].pending).toBe(true);
+    expect(items.map((i) => i.name)).toEqual(['Aceite', 'Rechazado', 'Pendiente']);
+    expect(items[0]).toMatchObject({ code: 'RP-1', unit: 59500, total: 119000, approval: 'aprobado' });
+    expect(items.map((i) => i.approval)).toEqual(['aprobado', 'rechazado', 'pendiente']);
+  });
+});
+
+describe('approvalSummary', () => {
+  const { approvalSummary } = require('../services/workshop/workOrderApproval');
+  test('total del servicio = aprobado (con descuento) + pendiente + no aprobado', () => {
+    const s = approvalSummary({
+      total_amount: 90000, // 100000 aprobado - 10000 de descuento
+      items: [
+        { total: 100000, approval_status: 'aprobado' },
+        { total: 248000, approval_status: 'pendiente' },
+        { total: 45000, approval_status: 'rechazado' },
+      ],
+    });
+    expect(s).toEqual({ hasNonApproved: true, approved: 90000, pending: 248000, rejected: 45000, service: 383000 });
+  });
+  test('sin estado = aprobado: no hay desglose', () => {
+    expect(approvalSummary({ total_amount: 5, items: [{ total: 5 }] }).hasNonApproved).toBe(false);
   });
 });

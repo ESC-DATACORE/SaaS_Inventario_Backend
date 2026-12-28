@@ -354,6 +354,7 @@ const getById = async (req, res) => {
         { model: Customer, as: 'customer' },
         { model: User, as: 'creator', attributes: ['id', 'first_name', 'last_name'], required: false },
         { model: User, as: 'seller', attributes: ['id', 'first_name', 'last_name'], required: false },
+        { model: User, as: 'technician', attributes: ['id', 'first_name', 'last_name'], required: false },
         { model: Project, as: 'project', attributes: ['id', 'code', 'name', 'status'], required: false },
         {
           model: SaleItem,
@@ -3240,8 +3241,106 @@ const setSeller = async (req, res) => {
   }
 };
 
+// Cambiar el técnico de una venta (cualquier estado, aunque la factura ya esté
+// aceptada por la DIAN: no es dato fiscal). Define a quién se le liquida la
+// comisión, así que no se cambia si ya entró en una liquidación.
+// Si la venta viene de una OT, el cambio se hace también en la orden (es la
+// que manda en la comisión de mano de obra) sin reabrirla. Los ítems que
+// tenían al técnico anterior pasan al nuevo; los asignados a otro técnico a
+// propósito se dejan como están.
+const setTechnician = async (req, res) => {
+  const transaction = await sequelize.transaction();
+  try {
+    const tenantId = req.tenant_id;
+    const sale = await Sale.findOne({ where: { id: req.params.id, tenant_id: tenantId }, transaction, lock: transaction.LOCK.UPDATE });
+    if (!sale) { await transaction.rollback(); return res.status(404).json({ success: false, message: 'Venta no encontrada' }); }
+    if (sale.product_settled_at || sale.labor_settled_at) {
+      await transaction.rollback();
+      return res.status(409).json({ success: false, message: 'Esta venta ya está en una liquidación de comisiones: anula la liquidación para cambiar el técnico.' });
+    }
+    if (sale.is_consolidated_invoice) {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: 'Es una factura agrupada: la comisión sale de cada remisión, cambia el técnico en la remisión.' });
+    }
+    const { WorkOrder, WorkOrderItem } = require('../../models');
+    const orders = await WorkOrder.findAll({
+      where: { tenant_id: tenantId, sale_id: sale.id },
+      attributes: ['id', 'order_number', 'technician_id', 'settled_at', 'product_settled_at'],
+      transaction, lock: transaction.LOCK.UPDATE,
+    });
+    const settledOrder = orders.find((o) => o.settled_at || o.product_settled_at);
+    if (settledOrder) {
+      await transaction.rollback();
+      return res.status(409).json({ success: false, message: `La orden ${settledOrder.order_number} ya está en una liquidación de comisiones: anula la liquidación para cambiar el técnico.` });
+    }
+    const { technician_id } = req.body || {};
+    let technician = null;
+    if (technician_id) {
+      technician = await User.findOne({ where: { id: technician_id, tenant_id: tenantId }, attributes: ['id', 'first_name', 'last_name'], transaction });
+      if (!technician) { await transaction.rollback(); return res.status(400).json({ success: false, message: 'El técnico no es un usuario de la empresa' }); }
+    }
+    const before = { technician_id: sale.technician_id, technician_name: sale.technician_name };
+    const after = {
+      technician_id: technician?.id || null,
+      technician_name: technician ? [technician.first_name, technician.last_name].filter(Boolean).join(' ') : null,
+    };
+    await sale.update(after, { transaction });
+    let itemsMoved = 0;
+    if (before.technician_id && before.technician_id !== after.technician_id) {
+      const [count] = await SaleItem.update(
+        { technician_id: after.technician_id },
+        { where: { sale_id: sale.id, technician_id: before.technician_id }, transaction },
+      );
+      itemsMoved = count;
+    }
+    // La OT (aunque esté facturada o entregada): técnico de la orden y sus
+    // ítems que tenían al técnico anterior de la orden.
+    const ordersChanged = [];
+    for (const order of orders) {
+      const prev = order.technician_id || null;
+      if (prev === after.technician_id) continue;
+      await order.update({ technician_id: after.technician_id }, { transaction });
+      if (prev) {
+        const [count] = await WorkOrderItem.update(
+          { technician_id: after.technician_id },
+          { where: { work_order_id: order.id, technician_id: prev }, transaction },
+        );
+        itemsMoved += count;
+        if (prev !== before.technician_id) {
+          const [saleCount] = await SaleItem.update(
+            { technician_id: after.technician_id },
+            { where: { sale_id: sale.id, technician_id: prev }, transaction },
+          );
+          itemsMoved += saleCount;
+        }
+      }
+      ordersChanged.push({ id: order.id, order_number: order.order_number, before: prev });
+    }
+    await transaction.commit();
+    await audit({
+      tenant_id: tenantId, user_id: req.user.id, action: 'update', entity: 'sale', entity_id: sale.id,
+      changes: { technician: { before, after }, items_moved: itemsMoved, work_orders: ordersChanged }, req,
+    });
+    for (const o of ordersChanged) {
+      await audit({
+        tenant_id: tenantId, user_id: req.user.id, action: 'WORK_ORDER_TECHNICIAN_CHANGED', entity: 'work_order', entity_id: o.id,
+        changes: { technician_id: { from: o.before, to: after.technician_id }, from_sale: sale.sale_number }, req,
+      });
+    }
+    res.json({
+      success: true,
+      data: { id: sale.id, ...after, technician, items_moved: itemsMoved, work_orders: ordersChanged.map((o) => o.order_number) },
+    });
+  } catch (error) {
+    if (!transaction.finished) await transaction.rollback();
+    logger.error('Error cambiando técnico de la venta:', error);
+    res.status(500).json({ success: false, message: 'Error cambiando el técnico' });
+  }
+};
+
 module.exports = {
   setSeller,
+  setTechnician,
   buildSaleListWhere,
   generateSaleNumber,
   nextFreeSaleNumber,

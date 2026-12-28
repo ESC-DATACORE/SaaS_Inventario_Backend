@@ -675,6 +675,11 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
     // Combos "solo nombre y total" = una fila con el total del grupo (en la
     // tabla de repuestos); desglosados = sus componentes con el nombre del
     // combo como prefijo. Ver utils/comboLines.js.
+    // Se listan todas las líneas (también pendientes y no aprobadas) con su
+    // estado, para que el cliente vea el servicio completo antes de aprobar.
+    const { itemApproval, groupApproval, approvalSummary, APPROVAL_LABEL } = require('./workshop/workOrderApproval');
+    const approval = approvalSummary(order);
+    const showApproval = approval.hasNonApproved;
     const allItems = [];
     for (const entry of groupComboLines(order.items || [])) {
       if (entry.type === 'line') allItems.push(entry.item);
@@ -685,6 +690,7 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
           product_name: entry.name,
           unit_price: entry.subtotal / (entry.quantity || 1),
           total: entry.total,
+          approval_status: groupApproval(entry.items),
         });
       } else {
         entry.items.forEach(item => allItems.push({
@@ -714,29 +720,39 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
 
     const laborItems = allItems.filter(i => ['servicio', 'mano_obra'].includes(i.item_type));
     const lineItems  = allItems.filter(i => !['servicio', 'mano_obra'].includes(i.item_type));
-    const laborTotal = laborItems.reduce((s, i) => s + parseFloat(i.total || 0), 0);
+    const laborTotal = laborItems.filter(i => itemApproval(i) === 'aprobado').reduce((s, i) => s + parseFloat(i.total || 0), 0);
 
     doc.rect(MARGIN, y, INNER, 20).fill(C.primary);
-    const TH = [
+    // Con líneas sin aprobar, la descripción cede espacio a la columna
+    // "APROB." (Sí / Pend. / No).
+    const DESC_W = showApproval ? 174 : 220;
+    const withApproval = (cols, item) => {
+      if (!showApproval) return cols;
+      const cell = item
+        ? { x: MARGIN + 298, text: APPROVAL_LABEL[itemApproval(item)] || '', w: 44, align: 'center', bold: itemApproval(item) !== 'aprobado', color: itemApproval(item) === 'aprobado' ? C.green : C.orange }
+        : { x: MARGIN + 298, text: 'APROB.', w: 44, bold: true, color: C.white, align: 'center' };
+      return [...cols.slice(0, 3), cell, ...cols.slice(3)];
+    };
+    const TH = withApproval([
       { x: MARGIN + 4,   text: 'CANT.',        w: 40,  bold: true, color: C.white, align: 'right' },
       { x: MARGIN + 50,  text: 'CÓDIGO',       w: 66,  bold: true, color: C.white },
-      { x: MARGIN + 120, text: 'DESCRIPCIÓN',  w: 220, bold: true, color: C.white },
+      { x: MARGIN + 120, text: 'DESCRIPCIÓN',  w: DESC_W, bold: true, color: C.white },
       { x: MARGIN + 346, text: 'V. UNITARIO',  w: 78,  bold: true, color: C.white, align: 'right' },
       { x: MARGIN + 430, text: 'V. TOTAL',     w: 68,  bold: true, color: C.white, align: 'right' },
-    ];
+    ]);
     tableRow(doc, TH, y + 1);
     y += 22;
 
     lineItems.forEach((item, idx) => {
       if (y + 20 > 700) { doc.addPage(); y = 40; }
       const bg = idx % 2 === 0 ? '#f8fafc' : null;
-      tableRow(doc, [
+      tableRow(doc, withApproval([
         { x: MARGIN + 4,   text: item.quantity,                                       w: 40,  align: 'right' },
         { x: MARGIN + 50,  text: itemSku(item),                                        w: 66,  size: 7.5, color: C.gray },
-        { x: MARGIN + 120, text: item.product_name || item.product?.name || '—',      w: 220 },
+        { x: MARGIN + 120, text: item.product_name || item.product?.name || '—',      w: DESC_W },
         { x: MARGIN + 346, text: COP(item.unit_price),                                w: 78,  align: 'right' },
         { x: MARGIN + 430, text: COP(item.total),                                     w: 68,  align: 'right', bold: true },
-      ], y, 20, bg);
+      ], item), y, 20, bg);
       doc.rect(MARGIN, y, INNER, 20).strokeColor(C.border).lineWidth(0.3).stroke();
       y += 20;
     });
@@ -763,13 +779,13 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
       laborItems.forEach((item, idx) => {
         if (y + 20 > 700) { doc.addPage(); y = 40; }
         const bg = idx % 2 === 0 ? '#f8fafc' : null;
-        tableRow(doc, [
+        tableRow(doc, withApproval([
           { x: MARGIN + 4,   text: item.quantity,                                       w: 40,  align: 'right' },
           { x: MARGIN + 50,  text: itemSku(item),                                        w: 66,  size: 7.5, color: C.gray },
-          { x: MARGIN + 120, text: item.product_name || item.product?.name || item.description || '—', w: 220 },
+          { x: MARGIN + 120, text: item.product_name || item.product?.name || item.description || '—', w: DESC_W },
           { x: MARGIN + 346, text: COP(item.unit_price),                                w: 78,  align: 'right' },
           { x: MARGIN + 430, text: COP(item.total),                                     w: 68,  align: 'right', bold: true },
-        ], y, 20, bg);
+        ], item), y, 20, bg);
         doc.rect(MARGIN, y, INNER, 20).strokeColor(C.border).lineWidth(0.3).stroke();
         y += 20;
       });
@@ -805,11 +821,16 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
     // ítems son exentos, la fila desaparece, no se muestra "$0". Si
     // hideWorkOrderTax está activo, Subtotal/IVA no se discriminan en
     // absoluto (el Total ya los incluye).
+    // Con líneas sin aprobar: total del servicio completo y su desglose
+    // antes de lo que se cobra (que es solo lo aprobado).
     const totRows = [
+      showApproval ? ['Total del servicio', COP(approval.service), C.dark, true] : null,
+      showApproval && approval.pending > 0 ? ['Pendiente por aprobar', COP(approval.pending), C.orange, false] : null,
+      showApproval && approval.rejected > 0 ? ['No aprobado', COP(approval.rejected), C.gray, false] : null,
       (!hideWorkOrderTax && sub > 0) ? ['Subtotal',        COP(sub),  C.dark,   false] : null,
       (!hideWorkOrderTax && tax > 0) ? ['IVA',             COP(tax),  C.dark,   false] : null,
       disc > 0 ? ['Descuento',       `- ${COP(disc)}`, C.orange, false] : null,
-                 ['Total a pagar',   COP(tot),  C.primary, true],
+                 [showApproval ? 'Total aprobado' : 'Total a pagar', COP(tot),  C.primary, true],
       isSplitBilling ? [`Paga ${thirdPartyName}`.slice(0, 34), COP(sumTotal(payerSplit.thirdParty)), C.dark, false] : null,
       isSplitBilling ? ['Paga el cliente', COP(sumTotal(payerSplit.customer)), C.dark, false] : null,
       paid > 0 ? ['Pagado',          COP(paid), C.green,  false] : null,
