@@ -1715,7 +1715,7 @@ async function createCatalogItem({
   const typed = product.custom_description ? String(customDescription || '').trim() : '';
   const lineName = typed || product.name;
   if (product.custom_description && requireDescription && !typed) {
-    throw new WorkOrderItemError(400, `Describe el trabajo realizado para "${product.name}"`);
+    throw new WorkOrderItemError(400, `Escribe la descripción de "${product.name}"`);
   }
 
   // Validar combinación tipo/producto
@@ -2237,7 +2237,7 @@ const updateItem = async (req, res) => {
     if ((item.item_type === 'free_line' || product?.custom_description) && product_name !== undefined) {
       if (!String(product_name).trim()) {
         await transaction.rollback();
-        return res.status(400).json({ success: false, message: item.item_type === 'free_line' ? 'La descripción de la línea libre es requerida' : 'Describe el trabajo realizado' });
+        return res.status(400).json({ success: false, message: item.item_type === 'free_line' ? 'La descripción de la línea libre es requerida' : 'Escribe la descripción de la línea' });
       }
       updates.product_name = String(product_name).trim();
     }

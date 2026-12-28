@@ -327,7 +327,9 @@ async function marginReport(month = coToday().slice(0, 7), { tenantWhere = {} } 
         costByPhone.set(key, (costByPhone.get(key) || 0) + (Number(p.cost) || 0));
       }
     } catch (err) {
-      warnings.push(`No se pudo leer el costo de Meta de la cuenta ${wabaId}: ${err.response?.data?.error?.message || err.message}`);
+      const e = err.response?.data?.error;
+      const why = e ? [e.message, e.error_user_msg, e.error_data?.details].filter(Boolean).join(' · ') : err.message;
+      warnings.push(`No se pudo leer el costo de Meta de la cuenta ${wabaId}: ${why}`);
     }
   }
 

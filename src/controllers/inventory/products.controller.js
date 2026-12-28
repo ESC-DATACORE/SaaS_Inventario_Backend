@@ -557,7 +557,7 @@ const createProduct = async (req, res) => {
         is_active, is_for_sale, is_for_purchase, has_tax, tax_percentage, price_includes_tax,
         tax_config: finalTaxConfig,
         is_labor: safeProductType === 'service' ? !!is_labor : false,
-        custom_description: safeProductType === 'service' ? !!custom_description : false,
+        custom_description: !!custom_description,
         // Tempario (solo mano de obra): horas estándar y modo de precio.
         standard_hours: safeProductType === 'service' && is_labor && Number(standard_hours) > 0 ? Number(standard_hours) : null,
         labor_pricing_mode: safeProductType === 'service' && is_labor && ['fixed', 'hourly'].includes(labor_pricing_mode) ? labor_pricing_mode : null,
@@ -747,9 +747,9 @@ const updateProduct = async (req, res) => {
     // Producto que hereda: el margen sale de su categoría (la nueva, si se
     // cambió) o del global, nunca del formulario.
     if (updateData.margin_inherited !== undefined) updateData.margin_inherited = !!updateData.margin_inherited;
-    // Descripción libre: solo servicios / mano de obra.
+    // Descripción libre: servicios y productos de inventario.
     if (updateData.custom_description !== undefined) {
-      updateData.custom_description = !!updateData.custom_description && (updateData.product_type || product.product_type) === 'service';
+      updateData.custom_description = !!updateData.custom_description;
     }
     const inherits = updateData.margin_inherited !== undefined ? updateData.margin_inherited : product.margin_inherited;
     if (inherits) {

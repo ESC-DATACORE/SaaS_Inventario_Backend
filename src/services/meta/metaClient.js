@@ -513,9 +513,14 @@ async function deleteMessageTemplate({ wabaId, accessToken, name }) {
  * [{ start, end, phone_number, pricing_category, pricing_type, volume, cost }].
  * `cost` viene en la moneda de la cuenta (USD para Colombia).
  */
-async function getPricingAnalytics({ wabaId, accessToken, start, end, granularity = 'MONTHLY' }) {
-  const field = `pricing_analytics.start(${Math.floor(start)}).end(${Math.floor(end)})`
-    + `.granularity(${granularity}).dimensions(["PRICING_CATEGORY","PHONE","PRICING_TYPE"])`;
+// Meta rechaza ("Invalid parameter") un `end` en el futuro: se recorta a ahora.
+// DAILY y no MONTHLY: el mes de Meta va en UTC y el nuestro en hora Colombia;
+// sumando los días no hay que alinear el corte.
+async function getPricingAnalytics({ wabaId, accessToken, start, end, granularity = 'DAILY' }) {
+  const until = Math.min(Math.floor(end), Math.floor(Date.now() / 1000));
+  if (until <= Math.floor(start)) return [];
+  const field = `pricing_analytics.start(${Math.floor(start)}).end(${until})`
+    + `.granularity(${granularity}).dimensions(["PRICING_CATEGORY","PHONE"])`;
   const { data } = await axios.get(`${GRAPH_BASE_URL}/${wabaId}`, {
     params: { fields: field },
     headers: { Authorization: `Bearer ${accessToken}` },
