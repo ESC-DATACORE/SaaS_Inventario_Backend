@@ -438,7 +438,8 @@ function computeMovement(product, movementData) {
     new_stock = previous_stock - parseFloat(quantity);
 
     // Validar que no quede stock negativo
-    if (new_stock < 0 && !product.allow_negative_stock) {
+    // allow_negative: salida de una toma física (ver confirmAdjustmentCore).
+    if (new_stock < 0 && !product.allow_negative_stock && !movementData.allow_negative) {
       throw new Error(`Stock insuficiente para el producto ${product.name}. Stock actual: ${previous_stock}, solicitado: ${quantity}`);
     }
   } else {
@@ -503,7 +504,7 @@ const createMovement = async (movementData, transaction) => {
 
   // Existencias de la bodega (empresas con varias bodegas): antes de aplicar
   // la salida, con el producto ya bloqueado.
-  if (movement_type === 'salida' && GUARDED_OUT_REASONS.has(movementData.movement_reason)) {
+  if (movement_type === 'salida' && GUARDED_OUT_REASONS.has(movementData.movement_reason) && !movementData.allow_negative) {
     await assertWarehouseStock(tenant_id, [{
       product, warehouse_id: movementData.warehouse_id || product.warehouse_id, quantity: movementData.quantity,
     }], { transaction });

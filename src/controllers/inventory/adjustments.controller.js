@@ -630,9 +630,15 @@ async function confirmAdjustmentCore({ tenant_id, user_id, adjustment_id }, tran
       ? 'adjustment_in'
       : 'adjustment_out';
 
+    // Toma física: la salida lleva el inventario a lo que se contó en la
+    // bodega, así que no se bloquea por stock. Con varias bodegas el total de
+    // la empresa puede no alcanzar aunque la bodega contada sí tenga (p. ej.
+    // ventas despachadas desde otra bodega que la dejaron en negativo); si
+    // queda negativo, es lo que el kardex realmente dice.
+    const isPhysicalCount = adjustment.reason === 'toma_fisica';
     for (const item of adjustment.items) {
       // Validar stock disponible para ajustes de salida
-      if (adjustment.adjustment_type === 'salida') {
+      if (adjustment.adjustment_type === 'salida' && !isPhysicalCount) {
         const currentStock = parseFloat(item.product.current_stock);
         const adjustQuantity = parseFloat(item.quantity);
 
@@ -654,7 +660,8 @@ async function confirmAdjustmentCore({ tenant_id, user_id, adjustment_id }, tran
         unit_cost: item.unit_cost,
         user_id,
         movement_date: adjustment.adjustment_date,
-        notes: `Ajuste ${adjustment.adjustment_number}: ${adjustment.reason}`
+        notes: `Ajuste ${adjustment.adjustment_number}: ${adjustment.reason}`,
+        allow_negative: isPhysicalCount,
       }, t);
 
       // Una entrada por compra a proveedor (p. ej. la compra rápida desde el
