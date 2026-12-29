@@ -4890,6 +4890,8 @@ async function getPublicOrderBody(orderId, res) {
           as: 'technician',
           attributes: ['first_name', 'last_name'],
         },
+        // Tipo de OT (Mantenimiento, Garantía…): solo nombre y color.
+        { model: WorkOrderType, as: 'order_type', attributes: ['name', 'color'], required: false },
         {
           model: WorkOrderItem,
           as: 'items',
@@ -4992,6 +4994,7 @@ async function getPublicOrderBody(orderId, res) {
     // Retornar solo campos seguros para el cliente (sin notas internas, sin IDs)
     const publicData = {
       order_number: order.order_number,
+      order_type: order.order_type ? { name: order.order_type.name, color: order.order_type.color } : null,
       status: order.status,
       problem_description: order.problem_description,
       diagnosis: order.diagnosis,
