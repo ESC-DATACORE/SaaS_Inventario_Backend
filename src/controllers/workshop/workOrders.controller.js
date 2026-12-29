@@ -2223,6 +2223,75 @@ const updateItem = async (req, res) => {
 
     const { product_name, quantity, unit_price, tax_percentage } = req.body;
 
+    // Cambiar la referencia (otro producto) en la misma línea: se quita la
+    // línea devolviendo su inventario y se crea la del producto nuevo con las
+    // mismas reglas que al agregarla (stock, impuestos, comisión), conservando
+    // estado de aprobación, cotización, técnico, combo y quién paga.
+    const newProductId = req.body.product_id;
+    if (newProductId && newProductId !== item.product_id) {
+      if (item.item_type === 'free_line') {
+        await transaction.rollback();
+        return res.status(400).json({ success: false, message: 'Una línea libre no tiene referencia para cambiar' });
+      }
+      const newProduct = await Product.findOne({ where: { id: newProductId, tenant_id }, transaction });
+      if (!newProduct) { await transaction.rollback(); return res.status(404).json({ success: false, message: 'Producto no encontrado' }); }
+      const qty = quantity !== undefined ? parseFloat(quantity) : parseFloat(item.quantity);
+      const price = unit_price !== undefined && unit_price !== '' && unit_price !== null ? parseFloat(unit_price) : null;
+      if (!(qty > 0) || (price !== null && (isNaN(price) || price < 0))) {
+        await transaction.rollback();
+        return res.status(400).json({ success: false, message: 'Cantidad y precio deben ser válidos' });
+      }
+      const old = item.get({ plain: true });
+      await destroyItemRestoringStock(item, transaction);
+      let created;
+      try {
+        ({ item: created } = await createCatalogItem({
+          order, tenant_id, user_id: req.user.id,
+          product_id: newProduct.id,
+          item_type: workOrderItemTypeForProduct(newProduct),
+          qty, unit_price: price,
+          tax_percentage: tax_percentage !== undefined ? tax_percentage : undefined,
+          technician_id: old.technician_id,
+          requiresApproval: approval === 'pendiente',
+          comboFields: {
+            combo_id: old.combo_id, combo_group_id: old.combo_group_id, combo_name: old.combo_name,
+            combo_quantity: old.combo_quantity, combo_show_breakdown: old.combo_show_breakdown,
+          },
+          customDescription: newProduct.custom_description ? (product_name || null) : null,
+          transaction,
+        }));
+      } catch (itemError) {
+        await transaction.rollback();
+        if (itemError instanceof WorkOrderItemError) {
+          return res.status(itemError.status).json({ success: false, message: itemError.message, alternatives: itemError.alternatives || [] });
+        }
+        throw itemError;
+      }
+      await created.update({
+        quote_request_id: old.quote_request_id, paid_by: old.paid_by, notes: old.notes,
+      }, { transaction });
+      // Misma posición en la lista que la línea reemplazada.
+      const schema = getCurrentSchema() || 'public';
+      await sequelize.query(
+        `UPDATE "${schema}"."work_order_items" SET created_at = :createdAt WHERE id = :id`,
+        { replacements: { createdAt: old.created_at || old.createdAt, id: created.id }, transaction }
+      );
+      await recalcOrderTotals(order, transaction);
+      await transaction.commit();
+
+      await audit({
+        tenant_id, user_id: req.user.id, action: 'WORK_ORDER_ITEM_PRODUCT_CHANGED',
+        entity: 'work_order', entity_id: order.id,
+        changes: {
+          order_number: order.order_number, customer_approved: customerApproved,
+          before: { product: old.product_name, sku: old.product_sku, ...before },
+          after: { product: created.product_name, sku: created.product_sku, quantity: created.quantity, unit_price: created.unit_price, total: created.total },
+        },
+        req,
+      });
+      return res.json({ success: true, message: `Referencia cambiada a ${created.product_name}`, data: created });
+    }
+
     const qty   = quantity   !== undefined ? parseFloat(quantity)   : parseFloat(item.quantity);
     const price = unit_price !== undefined ? parseFloat(unit_price) : parseFloat(item.unit_price);
     if (!(qty > 0) || isNaN(price) || price < 0) {

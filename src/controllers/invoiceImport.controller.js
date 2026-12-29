@@ -558,7 +558,7 @@ async function buildItemSuggestions(items, tenant_id, supplierId) {
   // Margen % del modal (vacío = lo conserva). Precio actual e impuestos: para
   // que el modal estime el precio de venta con el margen.
   const pick = (product, match_type) => ({
-    product_id: product.id, product_name: product.name, match_type,
+    product_id: product.id, product_name: product.name, sku: product.sku || null, match_type,
     margin_pct: product.profit_margin_percentage === null ? null : Number(product.profit_margin_percentage),
     base_price: Number(product.base_price) || 0,
     price_includes_tax: !!product.price_includes_tax,
