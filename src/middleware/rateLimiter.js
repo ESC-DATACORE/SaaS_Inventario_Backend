@@ -12,7 +12,13 @@
  * para que req.ip resuelva la IP real desde X-Forwarded-For (Vercel/proxies).
  */
 
-const rateLimit = require('express-rate-limit');
+const baseRateLimit = require('express-rate-limit');
+// Si Redis falla (timeout, conexión caída) la petición sigue sin contarse en
+// vez de responder 500: el 29-dic-2026 una conexión colgada a Redis tumbó
+// casi toda la API porque express-rate-limit, por defecto, pasa el error del
+// store a next(). Un límite que no se aplica unos minutos es mejor que la
+// API caída.
+const rateLimit = (options) => baseRateLimit({ passOnStoreError: true, ...options });
 const { ipKeyGenerator } = require('express-rate-limit');
 const { RedisStore } = require('rate-limit-redis');
 const { redisClient } = require('../config/redisClient');

@@ -20,7 +20,17 @@ let redisClient = null;
 if (process.env.REDIS_URL) {
   const { createClient } = require('redis');
 
-  redisClient = createClient({ url: process.env.REDIS_URL });
+  // pingInterval: la red interna de Railway puede cortar conexiones TCP
+  // inactivas sin avisar; el PING periódico detecta el socket muerto y el
+  // cliente reconecta solo, en vez de quedarse con comandos colgados.
+  redisClient = createClient({
+    url: process.env.REDIS_URL,
+    pingInterval: 30000,
+    socket: {
+      connectTimeout: 10000,
+      reconnectStrategy: (retries) => Math.min(retries * 200, 5000),
+    },
+  });
   redisClient.on('error', (err) => logger.error('[Redis] Error de conexión:', err.message));
   redisClient.on('connect', () => logger.info('[Redis] Conectado'));
 
