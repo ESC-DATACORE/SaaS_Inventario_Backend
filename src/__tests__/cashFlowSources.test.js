@@ -130,3 +130,11 @@ test('compras y gastos ligados a la caja entran como salida aunque tengan otra f
   expect(general.allTransactions.find((t) => t.reference === 'COMP-9')).toBeUndefined();
   rows.Expense = [];
 });
+
+test('no cuenta los cobros de ventas anuladas (reversión de OT, venta cancelada)', async () => {
+  const { Sale } = require('../models');
+  await buildCashFlow('t1', { from_date: DAY, to_date: DAY, branch_id: 'b1' });
+  const { Op } = require('sequelize');
+  const where = Sale.findAll.mock.calls.at(-1)[0].where;
+  expect(where.status[Op.notIn]).toEqual(['cancelled', 'voided']);
+});

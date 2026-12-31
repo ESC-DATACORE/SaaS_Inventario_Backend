@@ -110,7 +110,11 @@ const buildCashFlow = async (tenant_id, { from_date, to_date, branch_id, cash_se
   const [tenant, sales, purchases, expenses, pendingWorkOrders, advances, openingBalances, returnRefunds, supplierRefunds] = await Promise.all([
     Tenant.findByPk(tenant_id, { attributes: ['id', 'business_config'] }),
     Sale.findAll({
-      where: { tenant_id, paid_amount: { [Op.gt]: 0 }, [Op.and]: historyInRange('Sale', 'payment_history', range) },
+      // Venta anulada: sus cobros se reversaron (recibos anulados y asiento
+      // reversado; en la reversión de OT la remisión anulada se reemplaza por
+      // el documento nuevo, que trae su propio cobro). Contarlos duplicaba
+      // la entrada en el cuadre de caja.
+      where: { tenant_id, status: { [Op.notIn]: ['cancelled', 'voided'] }, paid_amount: { [Op.gt]: 0 }, [Op.and]: historyInRange('Sale', 'payment_history', range) },
       attributes: ['id', 'sale_number', 'customer_name', 'payment_history', 'branch_id']
     }),
     Purchase.findAll({
