@@ -77,6 +77,13 @@ const WorkOrderItem = sequelize.define('WorkOrderItem', {
     allowNull: false,
     defaultValue: 0
   },
+  // 'percentage' (manda discount_percentage) o 'fixed' (manda discount_amount).
+  discount_type: {
+    type: DataTypes.STRING(10),
+    allowNull: false,
+    defaultValue: 'percentage',
+    validate: { isIn: [['percentage', 'fixed']] }
+  },
   notes: {
     type: DataTypes.TEXT,
     allowNull: true

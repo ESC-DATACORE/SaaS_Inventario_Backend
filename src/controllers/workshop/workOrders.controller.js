@@ -134,7 +134,7 @@ async function generateOrderNumber(tenant_id, transaction) {
 // en los totales de la OT — un ítem 'pendiente' todavía no tiene luz verde
 // del cliente y uno 'rechazado' no se va a cobrar, así que ninguno de los
 // dos debe inflar lo que se factura.
-const { lineAmounts, parseDiscountPct } = require('../../services/workshop/workOrderLines');
+const { lineAmounts, resolveLineDiscount } = require('../../services/workshop/workOrderLines');
 
 // Suma de los descuentos de las líneas y campos del descuento general de la
 // factura que sale de la OT (ver generateSaleCore).
@@ -909,6 +909,7 @@ const convertQuoteToWorkOrder = async (req, res) => {
         // Descuento de la línea de la cotización (subtotal ya viene neto).
         discount_percentage: parseFloat(saleItem.discount_percentage) || 0,
         discount_amount: parseFloat(saleItem.discount_amount) || 0,
+        discount_type: parseFloat(saleItem.discount_percentage) > 0 ? 'percentage' : (parseFloat(saleItem.discount_amount) > 0 ? 'fixed' : 'percentage'),
         notes: saleItem.notes,
         approval_status: 'aprobado',
         ...pickComboFields(saleItem),
@@ -1719,8 +1720,8 @@ async function createCatalogItem({
   // true/false fuerza si unit_price trae el IVA incluido (integraciones como
   // Impulsa, cuyos valores siempre vienen con IVA); null = lo que diga el producto.
   priceIncludesTaxOverride = null,
-  // % de descuento de la línea (0 a 100).
-  discountPct = 0,
+  // Descuento de la línea: { type: 'percentage', pct } o { type: 'fixed', amount }.
+  discount = null,
 }) {
   let stockWarnings = [];
 
@@ -1757,7 +1758,13 @@ async function createCatalogItem({
     : !!priceIncludesTaxOverride;
 
   // Exento, IVA incluido (se extrae) o IVA encima; con el descuento de la línea.
-  const amounts = lineAmounts({ qty, price, taxPct, hasTax, includesTax: priceIncludesTax, discountPct });
+  let amounts;
+  try {
+    amounts = lineAmounts({ qty, price, taxPct, hasTax, includesTax: priceIncludesTax, discount });
+  } catch (e) {
+    if (e.status === 400) throw new WorkOrderItemError(400, e.message);
+    throw e;
+  }
 
   // Categoría de comisión (Frenos, Suspensión...), resuelta desde
   // product.category_id -- solo aplica a mano de obra/servicio, no a
@@ -1847,8 +1854,8 @@ const addItem = async (req, res) => {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'Tipo y cantidad son requeridos' });
     }
-    let discountPct;
-    try { discountPct = parseDiscountPct(req.body.discount_percentage); } catch (e) {
+    let discount;
+    try { discount = resolveLineDiscount(req.body); } catch (e) {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: e.message });
     }
@@ -1871,7 +1878,11 @@ const addItem = async (req, res) => {
 
       const price  = parseFloat(unit_price) || 0;
       const taxPct = parseFloat(tax_percentage ?? 0);
-      const amounts = lineAmounts({ qty, price, taxPct, discountPct });
+      let amounts;
+      try { amounts = lineAmounts({ qty, price, taxPct, discount }); } catch (e) {
+        await transaction.rollback();
+        return res.status(e.status || 500).json({ success: false, message: e.message });
+      }
 
       item = await WorkOrderItem.create({
         tenant_id,
@@ -1897,7 +1908,7 @@ const addItem = async (req, res) => {
         ({ item, stockWarnings } = await createCatalogItem({
           order, tenant_id, user_id: req.user.id, product_id, item_type, qty,
           unit_price, tax_percentage, technician_id: itemTechnicianId, requiresApproval, transaction,
-          customDescription: product_name, requireDescription: true, discountPct,
+          customDescription: product_name, requireDescription: true, discount,
         }));
       } catch (itemError) {
         await transaction.rollback();
@@ -2218,13 +2229,13 @@ const updateItem = async (req, res) => {
       await transaction.rollback();
       return res.status(403).json({ success: false, message: 'Este ítem ya lo aprobó el cliente: no tienes permiso para corregirlo' });
     }
-    const before = { quantity: item.quantity, unit_price: item.unit_price, tax_percentage: item.tax_percentage, discount_percentage: item.discount_percentage, total: item.total };
+    const before = { quantity: item.quantity, unit_price: item.unit_price, tax_percentage: item.tax_percentage, discount_type: item.discount_type, discount_percentage: item.discount_percentage, discount_amount: item.discount_amount, total: item.total };
 
     const { product_name, quantity, unit_price, tax_percentage } = req.body;
-    // Descuento de la línea: el enviado o el que ya tenía.
-    let discountPct;
+    // Descuento de la línea: el enviado o el que ya tenía (con su tipo).
+    let discount;
     try {
-      discountPct = req.body.discount_percentage !== undefined ? parseDiscountPct(req.body.discount_percentage) : parseFloat(item.discount_percentage) || 0;
+      discount = resolveLineDiscount(req.body, item);
     } catch (e) {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: e.message });
@@ -2265,7 +2276,7 @@ const updateItem = async (req, res) => {
             combo_quantity: old.combo_quantity, combo_show_breakdown: old.combo_show_breakdown,
           },
           customDescription: newProduct.custom_description ? (product_name || null) : null,
-          discountPct,
+          discount,
           transaction,
         }));
       } catch (itemError) {
@@ -2324,7 +2335,12 @@ const updateItem = async (req, res) => {
     // Mismo cálculo que al agregar (createCatalogItem): si el producto tiene
     // el precio con IVA incluido, el IVA se extrae del precio, no se suma.
     const priceIncludesTax = Boolean(product) && toBool(product.price_includes_tax, false);
-    Object.assign(updates, lineAmounts({ qty, price, taxPct, includesTax: priceIncludesTax, discountPct }));
+    try {
+      Object.assign(updates, lineAmounts({ qty, price, taxPct, includesTax: priceIncludesTax, discount }));
+    } catch (e) {
+      await transaction.rollback();
+      return res.status(e.status || 500).json({ success: false, message: e.message });
+    }
 
     // Repuesto que ya salió del inventario: se mueve solo la diferencia, en
     // el mismo movimiento del ítem (igual que al quitarlo, que lo devuelve).
@@ -2374,7 +2390,7 @@ const updateItem = async (req, res) => {
         entity: 'work_order', entity_id: order.id,
         changes: {
           order_number: order.order_number, item: item.product_name, customer_approved: customerApproved,
-          before, after: { quantity: updates.quantity, unit_price: updates.unit_price, tax_percentage: updates.tax_percentage, discount_percentage: updates.discount_percentage, total: updates.total },
+          before, after: { quantity: updates.quantity, unit_price: updates.unit_price, tax_percentage: updates.tax_percentage, discount_type: updates.discount_type, discount_percentage: updates.discount_percentage, discount_amount: updates.discount_amount, total: updates.total },
         },
         req,
       });
@@ -5114,7 +5130,9 @@ async function getPublicOrderBody(orderId, res) {
           product_sku: i.product_sku,
           quantity: parseFloat(i.quantity),
           unit_price: parseFloat(i.unit_price),
+          discount_type: i.discount_type || 'percentage',
           discount_percentage: parseFloat(i.discount_percentage || 0),
+          discount_amount: parseFloat(i.discount_amount || 0),
           subtotal: parseFloat(i.subtotal || 0),
           tax_amount: parseFloat(i.tax_amount || 0),
           total: parseFloat(i.total),
@@ -5137,7 +5155,9 @@ async function getPublicOrderBody(orderId, res) {
             product_sku: i.product_sku,
             quantity: parseFloat(i.quantity),
             unit_price: parseFloat(i.unit_price),
+            discount_type: i.discount_type || 'percentage',
             discount_percentage: parseFloat(i.discount_percentage || 0),
+            discount_amount: parseFloat(i.discount_amount || 0),
             subtotal: parseFloat(i.subtotal || 0),
             tax_amount: parseFloat(i.tax_amount || 0),
             total: parseFloat(i.total),

@@ -719,8 +719,11 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
     const sumTotal = (items) => items.reduce((s, i) => s + parseFloat(i.total || 0), 0);
     // Descuento de la línea: el total ya viene neto; se indica junto a la descripción.
     const withDiscount = (item, text) => {
-      const pct = parseFloat(item.discount_percentage || 0);
-      return pct > 0 ? `${text} (desc. ${String(pct).replace('.', ',')} %)` : text;
+      const amount = parseFloat(item.discount_amount || 0);
+      if (!(amount > 0)) return text;
+      return item.discount_type === 'fixed'
+        ? `${text} (desc. ${COP(amount)})`
+        : `${text} (desc. ${String(parseFloat(item.discount_percentage || 0)).replace('.', ',')} %)`;
     };
 
     const laborItems = allItems.filter(i => ['servicio', 'mano_obra'].includes(i.item_type));
