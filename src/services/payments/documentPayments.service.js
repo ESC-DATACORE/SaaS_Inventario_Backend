@@ -80,6 +80,7 @@ async function registerExpensePayment({ tenantId, userId, expenseId, amount, met
   if (!amount || parseFloat(amount) <= 0) throw httpError(400, 'El monto debe ser mayor a 0');
   const expense = await Expense.findOne({ where: { id: expenseId, tenant_id: tenantId }, lock: transaction.LOCK.UPDATE, transaction });
   if (!expense) throw httpError(404, 'Gasto no encontrado');
+  if (expense.status === 'voided') throw httpError(400, `El gasto ${expense.expense_number || ''} está anulado: no se le pueden registrar pagos.`);
   // Lo que se le debe al proveedor es el neto de retenciones (ver utils/expenseAmounts.js).
   const remaining = expenseBalance(expense);
   if (remaining <= 0) throw httpError(400, 'Este gasto ya está pagado en su totalidad');

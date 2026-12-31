@@ -29,7 +29,7 @@ const { Sale, Purchase, Expense, CashSession, JournalEntry, JournalEntryLine } =
 async function missingExpensePayments(tenantId, { from, to, branchFilter = {} }) {
   const { pendingExpensePayments } = require('../finance/expensePayments.service');
   const expenses = await Expense.findAll({
-    where: { tenant_id: tenantId, paid_amount: { [Op.gt]: 0 }, ...branchFilter },
+    where: { tenant_id: tenantId, status: 'active', paid_amount: { [Op.gt]: 0 }, ...branchFilter },
     attributes: ['id', 'tenant_id', 'expense_number', 'description', 'payment_history', 'branch_id'],
   });
   const inRange = (d) => { const s = String(d || '').slice(0, 10); return s >= from && s <= to; };
@@ -85,6 +85,7 @@ async function findMissingJournalEntries(tenantId, { from, to, branchId } = {}) 
     Expense.findAll({
       where: {
         tenant_id: tenantId,
+        status: 'active',
         expense_date: { [Op.between]: [from, to] },
         ...branchFilter,
       },

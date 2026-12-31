@@ -127,6 +127,7 @@ async function buildSessionReport(session) {
     Expense.findAll({
       where: {
         tenant_id: tenantId,
+        status: 'active',
         [Op.or]: [{ [Op.and]: [createdInSession, branchWhere] }, linkedToSession('Expense', session.id), { [Op.and]: [legacyOnDay('Expense', day), branchWhere] }],
       },
       attributes: ['id', 'expense_number', 'description', 'total_amount', 'total_retentions', 'payment_history', 'created_at'],

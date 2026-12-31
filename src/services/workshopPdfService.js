@@ -717,6 +717,11 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
       });
     }
     const sumTotal = (items) => items.reduce((s, i) => s + parseFloat(i.total || 0), 0);
+    // Descuento de la línea: el total ya viene neto; se indica junto a la descripción.
+    const withDiscount = (item, text) => {
+      const pct = parseFloat(item.discount_percentage || 0);
+      return pct > 0 ? `${text} (desc. ${String(pct).replace('.', ',')} %)` : text;
+    };
 
     const laborItems = allItems.filter(i => ['servicio', 'mano_obra'].includes(i.item_type));
     const lineItems  = allItems.filter(i => !['servicio', 'mano_obra'].includes(i.item_type));
@@ -749,7 +754,7 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
       tableRow(doc, withApproval([
         { x: MARGIN + 4,   text: item.quantity,                                       w: 40,  align: 'right' },
         { x: MARGIN + 50,  text: itemSku(item),                                        w: 66,  size: 7.5, color: C.gray },
-        { x: MARGIN + 120, text: item.product_name || item.product?.name || '—',      w: DESC_W },
+        { x: MARGIN + 120, text: withDiscount(item, item.product_name || item.product?.name || '—'), w: DESC_W },
         { x: MARGIN + 346, text: COP(item.unit_price),                                w: 78,  align: 'right' },
         { x: MARGIN + 430, text: COP(item.total),                                     w: 68,  align: 'right', bold: true },
       ], item), y, 20, bg);
@@ -782,7 +787,7 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
         tableRow(doc, withApproval([
           { x: MARGIN + 4,   text: item.quantity,                                       w: 40,  align: 'right' },
           { x: MARGIN + 50,  text: itemSku(item),                                        w: 66,  size: 7.5, color: C.gray },
-          { x: MARGIN + 120, text: item.product_name || item.product?.name || item.description || '—', w: DESC_W },
+          { x: MARGIN + 120, text: withDiscount(item, item.product_name || item.product?.name || item.description || '—'), w: DESC_W },
           { x: MARGIN + 346, text: COP(item.unit_price),                                w: 78,  align: 'right' },
           { x: MARGIN + 430, text: COP(item.total),                                     w: 68,  align: 'right', bold: true },
         ], item), y, 20, bg);

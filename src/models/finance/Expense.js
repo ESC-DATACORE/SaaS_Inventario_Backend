@@ -164,6 +164,24 @@ const Expense = sequelize.define('Expense', {
     type: DataTypes.UUID,
     allowNull: true,
     references: { model: 'users', key: 'id' }
+  },
+  // Anulación (migración 2026123101): el gasto anulado se conserva pero no
+  // cuenta en totales, cuentas por pagar, caja ni informes.
+  status: {
+    type: DataTypes.STRING(20),
+    allowNull: false,
+    defaultValue: 'active',
+    validate: { isIn: [['active', 'voided']] }
+  },
+  voided_at: { type: DataTypes.DATE, allowNull: true },
+  voided_by: { type: DataTypes.UUID, allowNull: true },
+  void_reason: { type: DataTypes.TEXT, allowNull: true },
+  // Neto de las Notas de Ajuste aceptadas de su Documento Soporte
+  // (crédito resta, débito suma). Ver utils/expenseAmounts.js.
+  adjusted_amount: {
+    type: DataTypes.DECIMAL(15, 2),
+    allowNull: false,
+    defaultValue: 0
   }
 }, {
   tableName: 'expenses',

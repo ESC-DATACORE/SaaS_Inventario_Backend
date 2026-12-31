@@ -65,7 +65,7 @@ async function listPayables(tenantId, { supplier_id, project_id, due_until } = {
     status: { [Op.notIn]: ['draft', 'cancelled'] },
     payment_status: { [Op.in]: ['pending', 'partial'] },
   };
-  const expenseWhere = { tenant_id: tenantId, payment_status: { [Op.in]: ['pending', 'partial'] } };
+  const expenseWhere = { tenant_id: tenantId, payment_status: { [Op.in]: ['pending', 'partial'] }, status: 'active' };
   if (supplier_id) { purchaseWhere.supplier_id = supplier_id; expenseWhere.supplier_id = supplier_id; }
   if (project_id) { purchaseWhere.project_id = project_id; expenseWhere.project_id = project_id; }
   if (due_until) {

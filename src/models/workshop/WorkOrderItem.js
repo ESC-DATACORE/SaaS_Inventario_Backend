@@ -65,6 +65,18 @@ const WorkOrderItem = sequelize.define('WorkOrderItem', {
     type: DataTypes.DECIMAL(15, 2),
     defaultValue: 0
   },
+  // Descuento de la línea: % sobre cantidad × precio y su valor (subtotal y
+  // total ya quedan netos). Ver lineAmounts en workOrders.controller.js.
+  discount_percentage: {
+    type: DataTypes.DECIMAL(5, 2),
+    allowNull: false,
+    defaultValue: 0
+  },
+  discount_amount: {
+    type: DataTypes.DECIMAL(15, 2),
+    allowNull: false,
+    defaultValue: 0
+  },
   notes: {
     type: DataTypes.TEXT,
     allowNull: true

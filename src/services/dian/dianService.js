@@ -1173,6 +1173,16 @@ async function sendSupportDocumentAdjustmentToDian(adjustment, supportDocument, 
 
     logger.info(`[DIAN] Nota de Ajuste ${documentNumber} (Documento Soporte ${supportDocument.id}) — Status: ${dianStatus} | CUDS: ${cufe?.substring(0, 16)}...`);
 
+    // Nota de un gasto: baja (crédito) o sube (débito) lo que vale y se debe,
+    // con su asiento. Antes era solo fiscal y el gasto seguía sumando completo.
+    if (accepted && supportDocument.source_type === 'expense') {
+      try {
+        await require('../finance/expenseLifecycle.service').applyExpenseAdjustment(adjustment.id);
+      } catch (e) {
+        logger.warn(`[DIAN] Nota de Ajuste ${documentNumber} aceptada, pero no se aplicó al gasto: ${e.message}`);
+      }
+    }
+
     return { sent: true, accepted, documentNumber, cuds: cufe, dianStatus, dianResponse, adjustmentId: adjustment.id };
 
   } catch (error) {

@@ -300,7 +300,7 @@ async function getProjectDocuments(tenantId, project) {
       order: [['purchase_date', 'DESC']], limit,
     }),
     Expense.findAll({
-      where: { tenant_id: tenantId, project_id: project.id },
+      where: { tenant_id: tenantId, project_id: project.id, status: 'active' },
       attributes: ['id', 'expense_number', 'category', 'description', 'expense_date', 'subtotal', 'total_amount', 'payment_status'],
       order: [['expense_date', 'DESC']], limit,
     }),

@@ -87,7 +87,7 @@ const itemsInc = (doc, items) => (doc.aiu_enabled ? 0
  * @param {string} userId
  * @param {string} reason
  */
-async function reverseSourceEntries(sourceType, sourceId, tenantId, userId, reason) {
+async function reverseSourceEntries(sourceType, sourceId, tenantId, userId, reason, options = {}) {
   return safeAutoGenerate(async () => {
     const { JournalEntry } = require('../../models');
     const { Op } = require('sequelize');
@@ -117,7 +117,7 @@ async function reverseSourceEntries(sourceType, sourceId, tenantId, userId, reas
       }
     }
     return results;
-  }, `reversión ${sourceType} ${sourceId}`);
+  }, `reversión ${sourceType} ${sourceId}`, options);
 }
 
 /**
@@ -886,6 +886,59 @@ async function generateExpenseEntry(expense, tenantId, userId, options = {}) {
       throw error;
     }
   }, `gasto ${expense.id}`, options);
+}
+
+/**
+ * Asiento de una Nota de Ajuste aceptada sobre el Documento Soporte de un gasto.
+ *   Crédito (rebaja):  Débito 2335 por pagar / Crédito gasto (+ IVA descontable)
+ *   Débito (aumento):  al revés.
+ * Si el gasto ya estaba pagado, 2335 queda con saldo débito: el proveedor le
+ * debe al negocio (saldo a favor) hasta que devuelva o se cruce.
+ * adjustment = SupportDocumentAdjustment (subtotal, tax_amount, total_amount)
+ */
+async function generateExpenseAdjustmentEntry(expense, adjustment, tenantId, userId, options = {}) {
+  return safeAutoGenerate(async () => {
+    const t = await sequelize.transaction();
+    try {
+      const total = Math.round(Number(adjustment.total_amount || 0) * 100) / 100;
+      if (total <= 0) throw new Error('Nota de ajuste sin valor');
+      const tax = Math.round(Number(adjustment.tax_amount || 0) * 100) / 100;
+      const deductibleTax = tax > 0 && (await isIvaDeductible(tenantId, t)) ? tax : 0;
+      const expenseAccount = expense.purchase_id
+        ? await getMappedAccountId(tenantId, 'purchase_inventory', t)
+        : await getMappedAccountId(tenantId, `expense_category:${expense.category}`, t);
+      const payableAccount = await getMappedAccountId(tenantId, 'expense_payable', t);
+      const isCredit = adjustment.adjustment_type === 'credit';
+      const side = (amount, debitSide) => (debitSide ? { debit: amount, credit: 0 } : { debit: 0, credit: amount });
+      const label = `Nota de ajuste ${adjustment.adjustment_number || ''}`.trim();
+      const lines = [
+        { account_id: payableAccount, ...side(total, isCredit), description: label, third_party_id: expense.supplier_id || null },
+        { account_id: expenseAccount, ...side(total - deductibleTax, !isCredit), description: `${label} — ${expense.description}` },
+        ...(deductibleTax > 0
+          ? [{ account_id: await getMappedAccountId(tenantId, 'purchase_iva_descontable', t), ...side(deductibleTax, !isCredit), description: `IVA descontable — ${label}` }]
+          : []),
+      ];
+      const entry = await createDraftEntry(
+        tenantId,
+        {
+          branchId: expense.branch_id,
+          entryDate: adjustment.dian_accepted_at || new Date(),
+          sourceType: 'expense_adjustment',
+          sourceId: adjustment.id,
+          projectId: expense.project_id || null,
+          description: `${label} (${isCredit ? 'crédito' : 'débito'}) al gasto ${expense.expense_number || expense.id}`,
+          lines,
+          createdBy: userId,
+        },
+        t
+      );
+      await t.commit();
+      return entry;
+    } catch (error) {
+      await t.rollback();
+      throw error;
+    }
+  }, `nota de ajuste ${adjustment.id}`, options);
 }
 
 /**
@@ -2417,6 +2470,7 @@ module.exports = {
   generatePurchasePaymentEntry,
   generateExpenseEntry,
   generateExpensePaymentEntry,
+  generateExpenseAdjustmentEntry,
   purchaseExcludedIvaShare,
   generateCashSessionEntry,
   generateCashShortageAdjustmentEntry,

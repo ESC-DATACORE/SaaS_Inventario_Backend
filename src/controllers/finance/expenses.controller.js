@@ -1,11 +1,11 @@
 // backend/src/controllers/finance/expenses.controller.js
-const { Expense, Supplier, Branch, User, Project } = require('../../models');
+const { Expense, Supplier, Branch, User, Project, SupportDocument, SupportDocumentAdjustment } = require('../../models');
 const { resolveDocumentProject } = require('../../services/projects/projectRef.service');
 const { sequelize } = require('../../config/database');
 const { Op } = require('sequelize');
 const { resolveBranchFilter } = require('../../utils/branchFilter');
 const { resolveSelectedBankAccountId } = require('../../services/accounting/bankAccountSelection');
-const { expenseNetPayable, expenseBalance, expensePaymentStatus } = require('../../utils/expenseAmounts');
+const { expenseNetPayable, expenseBalance, expensePaymentStatus, expenseEffectiveTotal, expenseCreditBalance } = require('../../utils/expenseAmounts');
 
 const CATEGORIES = [
   'arriendo', 'servicios_publicos', 'nomina', 'mantenimiento',
@@ -43,11 +43,25 @@ const generateExpenseNumber = async (tenant_id, transaction = null) => {
   return `${prefix}${String(nextNumber).padStart(5, '0')}`;
 };
 
+const SORTABLE = ['expense_date', 'expense_number', 'total_amount', 'created_at', 'due_date'];
+
+// Montos derivados que la tabla y el detalle muestran tal cual.
+const withAmounts = (row) => {
+  const e = row.get ? row.get({ plain: true }) : row;
+  return {
+    ...e,
+    effective_total: expenseEffectiveTotal(e),
+    net_payable: expenseNetPayable(e),
+    balance: expenseBalance(e),
+    credit_balance: expenseCreditBalance(e),
+  };
+};
+
 // Listar gastos con filtros y paginación
 const getExpenses = async (req, res) => {
   try {
     const {
-      search = '', category, payment_status, project_id,
+      search = '', category, payment_status, project_id, status,
       start_date, end_date, sort_by = 'expense_date', sort_order = 'DESC',
       page = 1, limit = 20
     } = req.query;
@@ -57,7 +71,10 @@ const getExpenses = async (req, res) => {
     const where = { tenant_id };
 
     if (category) where.category = category;
-    if (payment_status) where.payment_status = payment_status;
+    // Estado: '' = todos (los anulados se ven marcados), 'active' o 'voided'.
+    // Filtrar por estado de pago implica gastos vigentes.
+    if (status === 'active' || status === 'voided') where.status = status;
+    if (payment_status) { where.payment_status = payment_status; where.status = 'active'; }
     // Sede: quien no ve todas (gerente y demás roles, o admin con sedes
     // asignadas) solo ve la suya; el branch_id de la URL solo filtra para el admin.
     const branch_id = resolveBranchFilter(req);
@@ -67,7 +84,8 @@ const getExpenses = async (req, res) => {
     if (search) {
       where[Op.or] = [
         { description: { [Op.iLike]: `%${search}%` } },
-        { expense_number: { [Op.iLike]: `%${search}%` } }
+        { expense_number: { [Op.iLike]: `%${search}%` } },
+        { '$supplier.name$': { [Op.iLike]: `%${search}%` } },
       ];
     }
 
@@ -80,16 +98,24 @@ const getExpenses = async (req, res) => {
         { model: Supplier, as: 'supplier', attributes: ['id', 'name'] },
         { model: Branch, as: 'branch', attributes: ['id', 'name'] },
         { model: User, as: 'creator', attributes: ['id', 'first_name', 'last_name'] },
-        { model: Project, as: 'project', attributes: ['id', 'code', 'name'] }
+        { model: Project, as: 'project', attributes: ['id', 'code', 'name'] },
+        // Documento Soporte y sus notas: se ven en la tabla sin abrir el detalle.
+        {
+          model: SupportDocument, as: 'support_document', required: false,
+          attributes: ['id', 'support_document_number', 'dian_status'],
+          include: [{ model: SupportDocumentAdjustment, as: 'adjustments', attributes: ['id', 'adjustment_number', 'adjustment_type', 'total_amount', 'dian_status'] }],
+        },
       ],
-      order: [[sort_by, sort_order]],
+      order: [[SORTABLE.includes(sort_by) ? sort_by : 'expense_date', String(sort_order).toUpperCase() === 'ASC' ? 'ASC' : 'DESC'], ['created_at', 'DESC']],
       limit: parseInt(limit),
-      offset: parseInt(offset)
+      offset: parseInt(offset),
+      distinct: true,
+      subQuery: false,
     });
 
     res.json({
       success: true,
-      data: rows,
+      data: rows.map(withAmounts),
       pagination: { total: count, page: parseInt(page), limit: parseInt(limit), pages: Math.ceil(count / limit) }
     });
   } catch (error) {
@@ -106,14 +132,47 @@ const getExpenseById = async (req, res) => {
     const expense = await Expense.findOne({
       where: { id, tenant_id },
       include: [
-        { model: Supplier, as: 'supplier', attributes: ['id', 'name'] },
+        { model: Supplier, as: 'supplier', attributes: ['id', 'name', 'tax_id'] },
         { model: Branch, as: 'branch', attributes: ['id', 'name'] },
         { model: User, as: 'creator', attributes: ['id', 'first_name', 'last_name'] },
-        { model: Project, as: 'project', attributes: ['id', 'code', 'name'] }
+        { model: Project, as: 'project', attributes: ['id', 'code', 'name'] },
+        {
+          model: SupportDocument, as: 'support_document', required: false,
+          attributes: ['id', 'support_document_number', 'dian_status', 'cuds', 'dian_accepted_at'],
+          include: [{ model: SupportDocumentAdjustment, as: 'adjustments', attributes: ['id', 'adjustment_number', 'adjustment_type', 'reason', 'total_amount', 'dian_status', 'dian_accepted_at', 'created_at'] }],
+        },
       ]
     });
     if (!expense) return res.status(404).json({ success: false, message: 'Gasto no encontrado' });
-    res.json({ success: true, data: expense });
+
+    const data = withAmounts(expense);
+    // Nombres de quien pagó / anuló, cuentas bancarias y asientos del gasto.
+    const { JournalEntry, BankAccount } = require('../../models');
+    const history = Array.isArray(data.payment_history) ? data.payment_history : [];
+    const userIds = [...new Set([data.voided_by, ...history.map(p => p.user_id)].filter(Boolean))];
+    const bankIds = [...new Set(history.map(p => p.bank_account_id).filter(Boolean))];
+    const adjustmentIds = (data.support_document?.adjustments || []).map(a => a.id);
+    const [users, banks, entries] = await Promise.all([
+      userIds.length ? User.findAll({ where: { id: userIds }, attributes: ['id', 'first_name', 'last_name'] }) : [],
+      bankIds.length ? BankAccount.findAll({ where: { id: bankIds }, attributes: ['id', 'name', 'bank_name', 'account_number'] }).catch(() => []) : [],
+      JournalEntry.findAll({
+        where: {
+          tenant_id,
+          [Op.or]: [
+            { source_type: ['expense', 'expense_payment'], source_id: id },
+            ...(adjustmentIds.length ? [{ source_type: 'expense_adjustment', source_id: adjustmentIds }] : []),
+          ],
+        },
+        attributes: ['id', 'entry_number', 'entry_date', 'status', 'source_type', 'description', 'total_debit', 'reversed_by_entry_id'],
+        order: [['created_at', 'ASC']],
+      }).catch(() => []),
+    ]);
+    const nameOf = (uid) => { const u = users.find(x => x.id === uid); return u ? `${u.first_name || ''} ${u.last_name || ''}`.trim() : null; };
+    const bankOf = (bid) => { const b = banks.find(x => x.id === bid); return b ? [b.name || b.bank_name, b.account_number && `•••${String(b.account_number).slice(-4)}`].filter(Boolean).join(' ') : null; };
+    data.payment_history = history.map(p => ({ ...p, user_name: nameOf(p.user_id), bank_account_name: bankOf(p.bank_account_id) }));
+    data.voided_by_name = nameOf(data.voided_by);
+    data.journal_entries = entries;
+    res.json({ success: true, data });
   } catch (error) {
     console.error('Error obteniendo gasto:', error);
     res.status(500).json({ success: false, message: 'Error obteniendo el gasto' });
@@ -126,30 +185,38 @@ const getExpensesSummary = async (req, res) => {
     const tenant_id = req.user.tenant_id;
     const { from_date, to_date } = req.query;
 
-    const where = { tenant_id };
+    const where = { tenant_id, status: 'active' };
     const branch_id = resolveBranchFilter(req);
     if (branch_id) where.branch_id = branch_id;
     if (from_date && to_date) where.expense_date = { [Op.between]: [from_date, to_date] };
     else if (from_date) where.expense_date = { [Op.gte]: from_date };
     else if (to_date) where.expense_date = { [Op.lte]: to_date };
 
-    const expenses = await Expense.findAll({ where, attributes: ['total_amount', 'total_retentions', 'paid_amount', 'payment_status', 'category'] });
+    const expenses = await Expense.findAll({ where, attributes: ['total_amount', 'total_retentions', 'paid_amount', 'payment_status', 'category', 'adjusted_amount', 'status'] });
 
-    let totalAmount = 0, totalPending = 0;
+    // Total después de las Notas de Ajuste: una nota crédito por el total deja
+    // el gasto en cero (antes seguía sumando por el valor original).
+    let totalAmount = 0, totalPending = 0, totalAdjusted = 0, totalCredit = 0;
     const byCategory = {};
     expenses.forEach(e => {
-      const total = parseFloat(e.total_amount);
+      const total = expenseEffectiveTotal(e);
       totalAmount += total;
-      if (e.payment_status !== 'paid') totalPending += expenseBalance(e);
+      totalAdjusted += parseFloat(e.adjusted_amount || 0);
+      totalPending += expenseBalance(e);
+      totalCredit += expenseCreditBalance(e);
       byCategory[e.category] = (byCategory[e.category] || 0) + total;
     });
+    const voided = await Expense.count({ where: { ...where, status: 'voided' } });
 
     res.json({
       success: true,
       data: {
         total_amount: totalAmount,
         total_pending: totalPending,
+        total_adjusted: totalAdjusted,
+        total_credit_balance: totalCredit,
         total_expenses: expenses.length,
+        total_voided: voided,
         by_category: byCategory
       }
     });
@@ -198,6 +265,26 @@ const createExpense = async (req, res) => {
     // Módulo Proyectos: gasto de una obra (subcontrato, transporte, alquiler...).
     const project = await resolveDocumentProject(tenant_id, project_id, { transaction })
       .catch((e) => { throw Object.assign(e, { status: 400 }); });
+
+    // Doble clic / doble envío: el mismo gasto del mismo usuario en los
+    // últimos segundos no se registra otra vez (pasó en ESC DATACORE).
+    const duplicate = await Expense.findOne({
+      where: {
+        tenant_id,
+        created_by: req.user.id,
+        description,
+        status: 'active',
+        created_at: { [Op.gte]: new Date(Date.now() - 30 * 1000) },
+      },
+      attributes: ['id', 'expense_number', 'total_amount'],
+      transaction,
+    });
+    if (duplicate && Math.abs(Number(duplicate.total_amount) - (subtotal !== undefined
+      ? parseFloat(subtotal) + (parseFloat(tax_amount) || 0) + (parseFloat(inc_amount) || 0)
+      : parseFloat(total_amount))) < 0.01) {
+      await transaction.rollback();
+      return res.status(409).json({ success: false, duplicate: true, message: `Este gasto ya se registró hace un momento (${duplicate.expense_number}). No se volvió a registrar.` });
+    }
 
     const expense_number = await generateExpenseNumber(tenant_id, transaction);
 
@@ -293,6 +380,10 @@ const createExpense = async (req, res) => {
   } catch (error) {
     if (transaction && !transaction.finished) await transaction.rollback();
     if (error.status === 400) return res.status(400).json({ success: false, message: error.message });
+    // Dos envíos a la vez chocan en el número GAS-: el primero quedó registrado.
+    if (error.name === 'SequelizeUniqueConstraintError') {
+      return res.status(409).json({ success: false, duplicate: true, message: 'Se estaba registrando otro gasto al mismo tiempo. Revisa la lista antes de volver a guardar: este no se registró.' });
+    }
     console.error('Error creando gasto:', error);
     res.status(500).json({ success: false, message: 'Error registrando el gasto' });
   }
@@ -305,6 +396,7 @@ const updateExpense = async (req, res) => {
     const tenant_id = req.user.tenant_id;
     const expense = await Expense.findOne({ where: { id, tenant_id } });
     if (!expense) return res.status(404).json({ success: false, message: 'Gasto no encontrado' });
+    if (expense.status === 'voided') return res.status(400).json({ success: false, message: 'El gasto está anulado: no se puede editar.' });
 
     const {
       category, description, supplier_id, expense_date, due_date,
@@ -342,13 +434,34 @@ const updateExpense = async (req, res) => {
     const resolvedReteivaAmount = reteiva_amount !== undefined ? parseFloat(reteiva_amount) : expense.reteiva_amount;
     const resolvedReteicaAmount = reteica_amount !== undefined ? parseFloat(reteica_amount) : expense.reteica_amount;
     const resolvedRetentions = parseFloat(resolvedRetefuenteAmount || 0) + parseFloat(resolvedReteivaAmount || 0) + parseFloat(resolvedReteicaAmount || 0);
-    const resolvedAmounts = { total_amount: resolvedTotal, total_retentions: resolvedRetentions };
+    const resolvedAmounts = { total_amount: resolvedTotal, total_retentions: resolvedRetentions, adjusted_amount: expense.adjusted_amount };
+
+    // Con Documento Soporte enviado o aceptado, los valores y el proveedor son
+    // los que tiene la DIAN: se corrigen con una Nota de Ajuste, no editando.
+    const moneyChanged = Math.abs(Number(resolvedTotal) - Number(expense.total_amount)) > 0.005
+      || Math.abs(resolvedRetentions - Number(expense.total_retentions || 0)) > 0.005
+      || (supplier_id !== undefined && (supplier_id || null) !== (expense.supplier_id || null));
+    if (moneyChanged) {
+      const { SupportDocument } = require('../../models');
+      const doc = await SupportDocument.findOne({
+        where: { tenant_id, expense_id: id, dian_status: ['pending', 'sending', 'accepted'] },
+        attributes: ['support_document_number', 'dian_status'],
+      });
+      if (doc) {
+        return res.status(400).json({
+          success: false,
+          message: `El gasto tiene el Documento Soporte ${doc.support_document_number || ''} ${doc.dian_status === 'accepted' ? 'aceptado por' : 'en trámite ante'} la DIAN: los valores y el proveedor no se editan. Corrígelos con una Nota de Ajuste.`,
+        });
+      }
+    }
 
     // No permitir bajar el neto a pagar por debajo de lo ya pagado
     if (expenseNetPayable(resolvedAmounts) < parseFloat(expense.paid_amount || 0) - 0.01) {
       return res.status(400).json({ success: false, message: 'El monto neto (total menos retenciones) no puede ser menor a lo ya pagado' });
     }
 
+    // Copia: get({ plain: true }) devuelve el mismo objeto que update() modifica.
+    const before = { ...expense.get({ plain: true }) };
     await expense.update({
       category: category ?? expense.category,
       description: description ?? expense.description,
@@ -379,7 +492,27 @@ const updateExpense = async (req, res) => {
       ...(project === undefined ? {} : { project_id: project?.id || null }),
     });
 
-    res.json({ success: true, message: 'Gasto actualizado', data: expense });
+    // El asiento del gasto se rehace si cambió algo que lo afecta (valores,
+    // categoría → cuenta, fecha, proveedor, sede, proyecto). Antes quedaba con
+    // los datos originales.
+    const MONEY_FIELDS = ['total_amount', 'subtotal', 'tax_amount', 'inc_amount', 'retefuente_amount', 'reteiva_amount', 'reteica_amount'];
+    const TEXT_FIELDS = ['iva_status', 'category', 'supplier_id', 'branch_id', 'project_id', 'description'];
+    const dayOf = (d) => (d instanceof Date ? d.toISOString() : String(d ?? '')).slice(0, 10);
+    const entryChanged = MONEY_FIELDS.some(f => Math.abs(Number(before[f] || 0) - Number(expense.get(f) || 0)) > 0.005)
+      || TEXT_FIELDS.some(f => String(before[f] ?? '') !== String(expense.get(f) ?? ''))
+      || dayOf(before.expense_date) !== dayOf(expense.get('expense_date'));
+    let accountingWarning = null;
+    if (entryChanged) {
+      try {
+        const { reverseSourceEntries, generateExpenseEntry } = require('../../services/accounting/autoEntries.service');
+        await reverseSourceEntries('expense', expense.id, tenant_id, req.user.id, `Gasto ${expense.expense_number || ''} editado`.trim(), { rethrow: true });
+        await generateExpenseEntry(expense, tenant_id, req.user.id, { rethrow: true });
+      } catch (err) {
+        if (await accountingActive(tenant_id)) accountingWarning = `El gasto se guardó, pero su asiento no se pudo rehacer: ${err.message}. Revísalo en Contabilidad → Salud Contable.`;
+      }
+    }
+
+    res.json({ success: true, message: 'Gasto actualizado', data: withAmounts(expense), ...(accountingWarning && { accounting_warning: accountingWarning }) });
   } catch (error) {
     console.error('Error actualizando gasto:', error);
     res.status(500).json({ success: false, message: 'Error actualizando el gasto' });
@@ -393,6 +526,9 @@ const deleteExpense = async (req, res) => {
     const tenant_id = req.user.tenant_id;
     const expense = await Expense.findOne({ where: { id, tenant_id } });
     if (!expense) return res.status(404).json({ success: false, message: 'Gasto no encontrado' });
+    if (expense.status === 'voided') {
+      return res.status(400).json({ success: false, message: 'El gasto está anulado: se conserva para la trazabilidad y no se elimina.' });
+    }
     if (parseFloat(expense.paid_amount || 0) > 0) {
       return res.status(400).json({ success: false, message: 'No se puede eliminar un gasto con pagos registrados' });
     }
@@ -411,7 +547,7 @@ const deleteExpense = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: supportDoc.dian_status === 'accepted'
-          ? `El gasto tiene el Documento Soporte ${supportDoc.support_document_number || ''} aceptado por la DIAN: no se puede eliminar. Si no correspondía, anúlalo con una Nota de Ajuste por el valor total.`
+          ? `El gasto tiene el Documento Soporte ${supportDoc.support_document_number || ''} aceptado por la DIAN: no se puede eliminar. Emite una Nota de Ajuste crédito por el valor total y luego usa "Anular".`
           : 'El gasto tiene un Documento Soporte en trámite ante la DIAN: consulta su estado antes de eliminarlo.',
       });
     }
@@ -424,6 +560,28 @@ const deleteExpense = async (req, res) => {
   } catch (error) {
     console.error('Error eliminando gasto:', error);
     res.status(500).json({ success: false, message: 'Error eliminando el gasto' });
+  }
+};
+
+// Anular gasto (registrado dos veces o por error): se conserva marcado y se
+// reversan sus asientos (gasto, pagos y notas de ajuste).
+const voidExpense = async (req, res) => {
+  try {
+    const { voidExpense: voidIt } = require('../../services/finance/expenseLifecycle.service');
+    const { expense, accountingErrors } = await voidIt({
+      tenantId: req.user.tenant_id, expenseId: req.params.id, userId: req.user.id, reason: req.body?.reason, req,
+    });
+    const warn = accountingErrors.length && await accountingActive(req.user.tenant_id);
+    res.json({
+      success: true,
+      message: `Gasto ${expense.expense_number || ''} anulado`.trim(),
+      data: withAmounts(expense),
+      ...(warn && { accounting_warning: `El gasto quedó anulado, pero no se pudieron reversar todos sus asientos: ${accountingErrors[0]}. Revísalo en Contabilidad.` }),
+    });
+  } catch (error) {
+    if (error.status === 400 || error.status === 404) return res.status(error.status).json({ success: false, message: error.message });
+    console.error('Error anulando gasto:', error);
+    res.status(500).json({ success: false, message: 'Error anulando el gasto' });
   }
 };
 
@@ -493,5 +651,6 @@ module.exports = {
   createExpense,
   updateExpense,
   deleteExpense,
+  voidExpense,
   registerPayment
 };

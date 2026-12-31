@@ -161,7 +161,7 @@ async function expensesOf(tenantId, projectId, range) {
            SUM(COALESCE(e.subtotal, COALESCE(e.total_amount, 0) - COALESCE(e.tax_amount, 0) - COALESCE(e.inc_amount, 0))
                + COALESCE(e.inc_amount, 0)) AS cost
       FROM ${table('expenses')} e
-     WHERE e.tenant_id = :tenantId AND e.project_id = :projectId ${dates}
+     WHERE e.tenant_id = :tenantId AND e.project_id = :projectId AND e.status = 'active' ${dates}
      GROUP BY e.category
      ORDER BY cost DESC
   `, { replacements, type: sequelize.QueryTypes.SELECT });

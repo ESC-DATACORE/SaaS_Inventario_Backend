@@ -20,6 +20,7 @@
 
 const { sequelize } = require('../../config/database');
 const { QueryTypes } = require('sequelize');
+const { expenseAdjustmentsSql } = require('../tax/expenseAdjustmentsSql');
 const { getCurrentSchema } = require('../../config/tenantContext');
 const { mapSupplierToExogena } = require('./thirdPartyMapper');
 
@@ -48,11 +49,14 @@ async function buildRecords(tenantId, year) {
 
   const expenseRows = await sequelize.query(
     `SELECT e.supplier_id, s.tax_id, s.document_type, s.person_type, s.name, s.business_name, s.city_code, s.address,
-            SUM(e.total_amount - COALESCE(e.total_retentions, 0) - e.paid_amount) AS sal
+            SUM(GREATEST(e.total_amount - COALESCE(e.total_retentions, 0) - e.paid_amount
+              -- Notas de Ajuste aceptadas hasta el corte (crédito baja el saldo).
+              + COALESCE((SELECT SUM(adj.net + adj.iva) FROM (${expenseAdjustmentsSql(schema, { withRange: false })}) adj
+                           WHERE adj.expense_id = e.id AND adj.day <= :cutoff), 0), 0)) AS sal
      FROM "${schema}"."expenses" e
      JOIN "${schema}"."suppliers" s ON s.id = e.supplier_id
      WHERE e.tenant_id = :tenantId AND e.supplier_id IS NOT NULL
-       AND e.payment_status IN ('pending', 'partial')
+       AND e.payment_status IN ('pending', 'partial') AND e.status = 'active'
        AND e.expense_date <= :cutoff
      GROUP BY e.supplier_id, s.tax_id, s.document_type, s.person_type, s.name, s.business_name, s.city_code, s.address`,
     { replacements: { tenantId, cutoff }, type: QueryTypes.SELECT }

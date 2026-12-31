@@ -786,9 +786,10 @@ exports.getProfitabilityReport = async (req, res) => {
     // Gastos operativos, EXCLUYENDO comisiones_tecnicos (ya contadas en labor_cost)
     const [expensesRow] = await sequelize.query(
       `
-        SELECT COALESCE(SUM(e.total_amount), 0)::numeric as operating_expenses
+        SELECT COALESCE(SUM(e.total_amount - COALESCE(e.adjusted_amount, 0)), 0)::numeric as operating_expenses
         FROM "${schema}"."expenses" e
         WHERE e.tenant_id = :tenantId
+          AND e.status = 'active'
           AND e.category != 'comisiones_tecnicos'
           AND ${expenseDateFilter}
           ${expenseBranchFilter}

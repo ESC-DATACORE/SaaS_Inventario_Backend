@@ -134,6 +134,15 @@ async function generateOrderNumber(tenant_id, transaction) {
 // en los totales de la OT — un ítem 'pendiente' todavía no tiene luz verde
 // del cliente y uno 'rechazado' no se va a cobrar, así que ninguno de los
 // dos debe inflar lo que se factura.
+const { lineAmounts, parseDiscountPct } = require('../../services/workshop/workOrderLines');
+
+// Suma de los descuentos de las líneas y campos del descuento general de la
+// factura que sale de la OT (ver generateSaleCore).
+const lineDiscounts = (items) => Math.round(items.reduce((s, i) => s + (parseFloat(i.discount_amount) || 0), 0) * 100) / 100;
+const globalDiscountFields = (amount) => (amount > 0
+  ? { global_discount_type: 'fixed', global_discount_value: amount, global_discount_amount: amount }
+  : {});
+
 function calcTotals(items) {
   const billable    = items.filter(i => (i.approval_status || 'aprobado') === 'aprobado');
   const subtotal   = billable.reduce((s, i) => s + parseFloat(i.subtotal   || 0), 0);
@@ -897,6 +906,9 @@ const convertQuoteToWorkOrder = async (req, res) => {
         tax_amount: saleItem.tax_amount,
         subtotal: saleItem.subtotal,
         total: saleItem.total,
+        // Descuento de la línea de la cotización (subtotal ya viene neto).
+        discount_percentage: parseFloat(saleItem.discount_percentage) || 0,
+        discount_amount: parseFloat(saleItem.discount_amount) || 0,
         notes: saleItem.notes,
         approval_status: 'aprobado',
         ...pickComboFields(saleItem),
@@ -1707,6 +1719,8 @@ async function createCatalogItem({
   // true/false fuerza si unit_price trae el IVA incluido (integraciones como
   // Impulsa, cuyos valores siempre vienen con IVA); null = lo que diga el producto.
   priceIncludesTaxOverride = null,
+  // % de descuento de la línea (0 a 100).
+  discountPct = 0,
 }) {
   let stockWarnings = [];
 
@@ -1742,22 +1756,8 @@ async function createCatalogItem({
     ? toBool(product.price_includes_tax, false)
     : !!priceIncludesTaxOverride;
 
-  let subtotal, tax_amount;
-  if (!hasTax) {
-    // Producto exento de IVA
-    subtotal   = qty * price;
-    tax_amount = 0;
-  } else if (priceIncludesTax) {
-    // El precio ya incluye IVA — extraer el impuesto embebido
-    const totalBruto = qty * price;
-    subtotal   = Math.round(totalBruto / (1 + taxPct / 100));
-    tax_amount = totalBruto - subtotal;
-  } else {
-    // Precio no incluye IVA — sumarlo encima
-    subtotal   = qty * price;
-    tax_amount = Math.round(subtotal * (taxPct / 100));
-  }
-  const total = subtotal + tax_amount;
+  // Exento, IVA incluido (se extrae) o IVA encima; con el descuento de la línea.
+  const amounts = lineAmounts({ qty, price, taxPct, hasTax, includesTax: priceIncludesTax, discountPct });
 
   // Categoría de comisión (Frenos, Suspensión...), resuelta desde
   // product.category_id -- solo aplica a mano de obra/servicio, no a
@@ -1777,9 +1777,7 @@ async function createCatalogItem({
     quantity:     qty,
     unit_price:   price,
     tax_percentage: taxPct,
-    tax_amount,
-    subtotal,
-    total,
+    ...amounts,
     technician_id: technician_id || null,
     approval_status: requiresApproval ? 'pendiente' : 'aprobado',
     commission_category_id,
@@ -1849,6 +1847,11 @@ const addItem = async (req, res) => {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'Tipo y cantidad son requeridos' });
     }
+    let discountPct;
+    try { discountPct = parseDiscountPct(req.body.discount_percentage); } catch (e) {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: e.message });
+    }
 
     // Cotización con aprobación del cliente: no descuenta inventario todavía,
     // así que tampoco tiene sentido bloquear por stock insuficiente ahora
@@ -1868,9 +1871,7 @@ const addItem = async (req, res) => {
 
       const price  = parseFloat(unit_price) || 0;
       const taxPct = parseFloat(tax_percentage ?? 0);
-      const subtotal   = qty * price;
-      const tax_amount = taxPct > 0 ? Math.round(subtotal * (taxPct / 100)) : 0;
-      const total = subtotal + tax_amount;
+      const amounts = lineAmounts({ qty, price, taxPct, discountPct });
 
       item = await WorkOrderItem.create({
         tenant_id,
@@ -1882,9 +1883,7 @@ const addItem = async (req, res) => {
         quantity:     qty,
         unit_price:   price,
         tax_percentage: taxPct,
-        tax_amount,
-        subtotal,
-        total,
+        ...amounts,
         technician_id: itemTechnicianId || null,
         approval_status: requiresApproval ? 'pendiente' : 'aprobado',
       }, { transaction });
@@ -1898,7 +1897,7 @@ const addItem = async (req, res) => {
         ({ item, stockWarnings } = await createCatalogItem({
           order, tenant_id, user_id: req.user.id, product_id, item_type, qty,
           unit_price, tax_percentage, technician_id: itemTechnicianId, requiresApproval, transaction,
-          customDescription: product_name, requireDescription: true,
+          customDescription: product_name, requireDescription: true, discountPct,
         }));
       } catch (itemError) {
         await transaction.rollback();
@@ -2219,9 +2218,17 @@ const updateItem = async (req, res) => {
       await transaction.rollback();
       return res.status(403).json({ success: false, message: 'Este ítem ya lo aprobó el cliente: no tienes permiso para corregirlo' });
     }
-    const before = { quantity: item.quantity, unit_price: item.unit_price, tax_percentage: item.tax_percentage, total: item.total };
+    const before = { quantity: item.quantity, unit_price: item.unit_price, tax_percentage: item.tax_percentage, discount_percentage: item.discount_percentage, total: item.total };
 
     const { product_name, quantity, unit_price, tax_percentage } = req.body;
+    // Descuento de la línea: el enviado o el que ya tenía.
+    let discountPct;
+    try {
+      discountPct = req.body.discount_percentage !== undefined ? parseDiscountPct(req.body.discount_percentage) : parseFloat(item.discount_percentage) || 0;
+    } catch (e) {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: e.message });
+    }
 
     // Cambiar la referencia (otro producto) en la misma línea: se quita la
     // línea devolviendo su inventario y se crea la del producto nuevo con las
@@ -2258,6 +2265,7 @@ const updateItem = async (req, res) => {
             combo_quantity: old.combo_quantity, combo_show_breakdown: old.combo_show_breakdown,
           },
           customDescription: newProduct.custom_description ? (product_name || null) : null,
+          discountPct,
           transaction,
         }));
       } catch (itemError) {
@@ -2316,15 +2324,7 @@ const updateItem = async (req, res) => {
     // Mismo cálculo que al agregar (createCatalogItem): si el producto tiene
     // el precio con IVA incluido, el IVA se extrae del precio, no se suma.
     const priceIncludesTax = Boolean(product) && toBool(product.price_includes_tax, false);
-    if (taxPct > 0 && priceIncludesTax) {
-      const gross = qty * price;
-      updates.subtotal   = Math.round(gross / (1 + taxPct / 100));
-      updates.tax_amount = gross - updates.subtotal;
-    } else {
-      updates.subtotal   = qty * price;
-      updates.tax_amount = taxPct > 0 ? Math.round(updates.subtotal * (taxPct / 100)) : 0;
-    }
-    updates.total       = updates.subtotal + updates.tax_amount;
+    Object.assign(updates, lineAmounts({ qty, price, taxPct, includesTax: priceIncludesTax, discountPct }));
 
     // Repuesto que ya salió del inventario: se mueve solo la diferencia, en
     // el mismo movimiento del ítem (igual que al quitarlo, que lo devuelve).
@@ -2374,7 +2374,7 @@ const updateItem = async (req, res) => {
         entity: 'work_order', entity_id: order.id,
         changes: {
           order_number: order.order_number, item: item.product_name, customer_approved: customerApproved,
-          before, after: { quantity: updates.quantity, unit_price: updates.unit_price, tax_percentage: updates.tax_percentage, total: updates.total },
+          before, after: { quantity: updates.quantity, unit_price: updates.unit_price, tax_percentage: updates.tax_percentage, discount_percentage: updates.discount_percentage, total: updates.total },
         },
         req,
       });
@@ -3828,7 +3828,12 @@ async function generateSaleCore(req) {
       ...docCustomerFields(customer, mainCustomerId, customerName),
       subtotal:         saleSubtotal,
       tax_amount:       saleTaxAmount,
-      discount_amount:  saleDiscount,
+      // Como en Ventas: discount_amount = descuentos de las líneas;
+      // el descuento general va en global_discount_*, que es lo que leen el
+      // XML de la DIAN (applyGlobalDiscount) y el asiento (generateSaleEntry).
+      // Antes iba en discount_amount y ninguno de los dos lo veía.
+      discount_amount:  lineDiscounts(mainItems),
+      ...globalDiscountFields(saleDiscount),
       total_amount:     saleTotalAmount,
       paid_amount:      salePaid,
       payment_status:   salePaid <= 0 ? 'pending' : (salePaid >= saleTotalAmount - 0.01 ? 'paid' : 'partial'),
@@ -3936,8 +3941,10 @@ async function generateSaleCore(req) {
           quantity:         item.quantity,
           unit_price:       item.unit_price,
           unit_cost,
-          discount_percentage: 0,
-          discount_amount:  0,
+          // Descuento de la línea de la OT (subtotal/total ya netos): va a la
+          // factura como descuento de la línea, igual que en Ventas.
+          discount_percentage: parseFloat(item.discount_percentage) || 0,
+          discount_amount:  parseFloat(item.discount_amount) || 0,
           tax_percentage:   line.tax_percentage,
           tax_amount:       line.tax_amount,
           subtotal:         line.subtotal,
@@ -4013,7 +4020,8 @@ async function generateSaleCore(req) {
         ...docCustomerFields(tpCustomer, order.bill_to_customer_id, personLabel(tpCustomer) || 'Tercero'),
         subtotal:        thirdPartyTotals.subtotal,
         tax_amount:      thirdPartyTotals.tax_amount,
-        discount_amount: thirdPartyDiscount,
+        discount_amount: lineDiscounts(thirdPartyItems),
+        ...globalDiscountFields(thirdPartyDiscount),
         total_amount:    tpTotal,
         paid_amount:     0,
         payment_status:  'pending',
@@ -5106,6 +5114,7 @@ async function getPublicOrderBody(orderId, res) {
           product_sku: i.product_sku,
           quantity: parseFloat(i.quantity),
           unit_price: parseFloat(i.unit_price),
+          discount_percentage: parseFloat(i.discount_percentage || 0),
           subtotal: parseFloat(i.subtotal || 0),
           tax_amount: parseFloat(i.tax_amount || 0),
           total: parseFloat(i.total),
@@ -5128,6 +5137,7 @@ async function getPublicOrderBody(orderId, res) {
             product_sku: i.product_sku,
             quantity: parseFloat(i.quantity),
             unit_price: parseFloat(i.unit_price),
+            discount_percentage: parseFloat(i.discount_percentage || 0),
             subtotal: parseFloat(i.subtotal || 0),
             tax_amount: parseFloat(i.tax_amount || 0),
             total: parseFloat(i.total),

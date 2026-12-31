@@ -29,6 +29,7 @@ async function findRecurringExpensePattern(tenantId, { category, keyword } = {})
   const where = {
     tenant_id: tenantId,
     is_recurring: true,
+    status: 'active',
   };
   if (category) where.category = category;
   if (keyword) where.description = { [Op.iLike]: `%${keyword}%` };

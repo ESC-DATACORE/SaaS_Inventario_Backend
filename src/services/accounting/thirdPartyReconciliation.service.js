@@ -77,7 +77,7 @@ async function moduleSuppliers(req) {
   const { by_supplier: rows } = await payableTotalsBySupplier(fakeReq);
   for (const r of rows) add(r.supplier_id || null, r.balance, r.purchase_count);
 
-  const expenses = await Expense.findAll({ where: { tenant_id: req.tenant_id, payment_status: { [Op.in]: ['pending', 'partial'] } } });
+  const expenses = await Expense.findAll({ where: { tenant_id: req.tenant_id, status: 'active', payment_status: { [Op.in]: ['pending', 'partial'] } } });
   for (const e of expenses) {
     const b = expenseBalance(e);
     if (b > 0) add(e.supplier_id || null, b);

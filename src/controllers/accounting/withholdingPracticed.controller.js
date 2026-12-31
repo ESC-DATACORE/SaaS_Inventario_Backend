@@ -81,6 +81,7 @@ async function fetchWithholdingPracticed(req) {
      FROM "${schema}"."expenses" e
      JOIN "${schema}"."suppliers" s ON s.id = e.supplier_id
      WHERE e.tenant_id = :tenantId
+       AND e.status = 'active'
        AND e.expense_date BETWEEN :from AND :to
        AND COALESCE(e.total_retentions, 0) > 0
        AND (:branchId::uuid IS NULL OR e.branch_id = :branchId::uuid)

@@ -27,6 +27,7 @@ const { sequelize } = require('../../config/database');
 const { QueryTypes } = require('sequelize');
 const { getCurrentSchema } = require('../../config/tenantContext');
 const { mapSupplierToExogena } = require('./thirdPartyMapper');
+const { expenseAdjustmentsSql } = require('../tax/expenseAdjustmentsSql');
 
 const SOURCE_KEY_PURCHASE = 'purchase';
 const PURCHASE_PREFIX = 'purchase:';
@@ -77,7 +78,7 @@ async function fetchSourceKeys(tenantId, year) {
   const [concepts, categories] = await Promise.all([
     sequelize.query(`SELECT DISTINCT concept_id FROM (${purchaseItemsSql(schema)}) x ORDER BY concept_id`, { replacements, type: QueryTypes.SELECT }),
     sequelize.query(
-      `SELECT DISTINCT category FROM "${schema}"."expenses" WHERE tenant_id = :tenantId AND supplier_id IS NOT NULL`,
+      `SELECT DISTINCT category FROM "${schema}"."expenses" WHERE tenant_id = :tenantId AND supplier_id IS NOT NULL AND status = 'active'`,
       { replacements: { tenantId }, type: QueryTypes.SELECT }
     ),
   ]);
@@ -199,14 +200,31 @@ async function fetchRows(tenantId, year, options = {}) {
             SUM(e.subtotal) AS pago, SUM(e.retefuente_amount) AS retp, SUM(e.reteiva_amount) AS comun
      FROM "${schema}"."expenses" e
      JOIN "${schema}"."suppliers" s ON s.id = e.supplier_id
-     WHERE e.tenant_id = :tenantId AND e.supplier_id IS NOT NULL
+     WHERE e.tenant_id = :tenantId AND e.supplier_id IS NOT NULL AND e.status = 'active'
        AND e.category NOT IN (:excludedCategories)
        AND e.expense_date BETWEEN :from AND :to
      GROUP BY e.supplier_id, ${SUPPLIER_COLS}, e.category`,
     { replacements: { tenantId, from, to, excludedCategories: EXCLUDED_EXPENSE_CATEGORIES }, type: QueryTypes.SELECT }
   );
 
-  return [...purchaseRows, ...expenseRows, ...await fetchSupplierReturnRows(tenantId, from, to, Number(year), options)];
+  // Notas de Ajuste del DS aceptadas en el año: crédito resta del pago, débito
+  // suma (las retenciones no cambian). Igual que las devoluciones a proveedor,
+  // las de gastos de años anteriores solo restan con prior_year_returns = 'subtract'.
+  const subtractPriorYear = options.prior_year_returns === 'subtract';
+  const adjustmentRows = await sequelize.query(
+    `SELECT adj.supplier_id, ${SUPPLIER_COLS},
+            ('expense:' || adj.category) AS source_key,
+            SUM(adj.net) AS pago, 0 AS retp, 0 AS comun
+     FROM (${expenseAdjustmentsSql(schema)}) adj
+     JOIN "${schema}"."expenses" e ON e.id = adj.expense_id
+     JOIN "${schema}"."suppliers" s ON s.id = adj.supplier_id
+     WHERE adj.category NOT IN (:excludedCategories)
+       ${subtractPriorYear ? '' : 'AND e.expense_date >= :from'}
+     GROUP BY adj.supplier_id, ${SUPPLIER_COLS}, adj.category`,
+    { replacements: { tenantId, from, to, excludedCategories: EXCLUDED_EXPENSE_CATEGORIES }, type: QueryTypes.SELECT }
+  );
+
+  return [...purchaseRows, ...expenseRows, ...adjustmentRows, ...await fetchSupplierReturnRows(tenantId, from, to, Number(year), options)];
 }
 
 /**

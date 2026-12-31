@@ -30,6 +30,7 @@
 // No entra el IVA de activos fijos productivos: desde 2019 se descuenta en
 // renta (art. 258-1 E.T.), no en IVA.
 const crypto = require('crypto');
+const { expenseAdjustmentsSql } = require('./expenseAdjustmentsSql');
 const { QueryTypes } = require('sequelize');
 const { sequelize } = require('../../config/database');
 const { getCurrentSchema } = require('../../config/tenantContext');
@@ -153,10 +154,16 @@ async function computeIvaProrrateo(tenantId, { year, period }, transaction) {
      ) x`,
     { replacements: { tenantId, dateFrom, dateTo }, type: QueryTypes.SELECT, transaction }
   );
+  // IVA de los gastos del período, menos/más el de sus Notas de Ajuste
+  // aceptadas en el período (crédito lo baja, débito lo sube).
   const [exp] = await sequelize.query(
-    `SELECT COALESCE(SUM(tax_amount), 0) AS iva, COUNT(*) FILTER (WHERE tax_amount > 0) AS n
-       FROM "${schema}"."expenses"
-      WHERE tenant_id = :tenantId AND expense_date::date BETWEEN :dateFrom AND :dateTo`,
+    `SELECT (SELECT COALESCE(SUM(tax_amount), 0)
+               FROM "${schema}"."expenses"
+              WHERE tenant_id = :tenantId AND status = 'active' AND expense_date::date BETWEEN :dateFrom AND :dateTo)
+          + (SELECT COALESCE(SUM(adj.iva), 0) FROM (${expenseAdjustmentsSql(schema, { fromParam: 'dateFrom', toParam: 'dateTo' })}) adj) AS iva,
+            (SELECT COUNT(*) FILTER (WHERE tax_amount > 0)
+               FROM "${schema}"."expenses"
+              WHERE tenant_id = :tenantId AND status = 'active' AND expense_date::date BETWEEN :dateFrom AND :dateTo) AS n`,
     { replacements: { tenantId, dateFrom, dateTo }, type: QueryTypes.SELECT, transaction }
   );
 

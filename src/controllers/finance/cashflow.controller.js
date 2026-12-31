@@ -119,7 +119,7 @@ const buildCashFlow = async (tenant_id, { from_date, to_date, branch_id, cash_se
       attributes: ['id', 'purchase_number', 'payment_history', 'branch_id']
     }),
     Expense.findAll({
-      where: { tenant_id, paid_amount: { [Op.gt]: 0 }, [Op.and]: historyInRange('Expense', 'payment_history', range) },
+      where: { tenant_id, status: 'active', paid_amount: { [Op.gt]: 0 }, [Op.and]: historyInRange('Expense', 'payment_history', range) },
       attributes: ['id', 'expense_number', 'description', 'category', 'payment_history', 'branch_id']
     }),
     // Abonos cobrados en una OT ANTES de facturarla (sale_id null) — antes

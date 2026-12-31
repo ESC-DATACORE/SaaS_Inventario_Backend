@@ -10,15 +10,37 @@
 
 const { round2 } = require('./purchaseAmounts');
 
-/** Neto a pagar al proveedor (total - retenciones). */
+// Notas de Ajuste aceptadas de su Documento Soporte: crédito (> 0) baja lo
+// que se debe, débito (< 0) lo sube. Columna expenses.adjusted_amount.
+const adjustedOf = (expense) => Number(expense?.adjusted_amount || 0);
+
+/** Total del gasto después de las Notas de Ajuste (lo que cuesta de verdad). */
+function expenseEffectiveTotal(expense) {
+  if (isVoidedExpense(expense)) return 0;
+  return round2(Number(expense?.total_amount || 0) - adjustedOf(expense));
+}
+
+/** Neto a pagar al proveedor (total - retenciones - notas de ajuste). */
 function expenseNetPayable(expense) {
   const total = Number(expense?.total_amount || 0);
   const retentions = Number(expense?.total_retentions || 0);
-  return round2(Math.max(total - retentions, 0));
+  return round2(Math.max(total - retentions - adjustedOf(expense), 0));
+}
+
+/** Lo pagado de más (p. ej. una nota crédito sobre un gasto ya pagado): saldo a favor. */
+function expenseCreditBalance(expense) {
+  if (isVoidedExpense(expense)) return 0;
+  return round2(Math.max(Number(expense?.paid_amount || 0) - expenseNetPayable(expense), 0));
+}
+
+/** Gasto anulado: se conserva, pero no cuenta en ningún total. */
+function isVoidedExpense(expense) {
+  return expense?.status === 'voided';
 }
 
 /** Saldo pendiente con el proveedor (neto - pagado), nunca negativo. */
 function expenseBalance(expense) {
+  if (isVoidedExpense(expense)) return 0;
   return round2(Math.max(expenseNetPayable(expense) - Number(expense?.paid_amount || 0), 0));
 }
 
@@ -31,4 +53,10 @@ function expensePaymentStatus(expense, paidAmount) {
   return 'pending';
 }
 
-module.exports = { expenseNetPayable, expenseBalance, expensePaymentStatus };
+// Filtro Sequelize de los gastos que cuentan (excluye anulados).
+const ACTIVE_EXPENSE_WHERE = { status: 'active' };
+
+module.exports = {
+  expenseNetPayable, expenseBalance, expensePaymentStatus,
+  expenseEffectiveTotal, expenseCreditBalance, isVoidedExpense, ACTIVE_EXPENSE_WHERE,
+};

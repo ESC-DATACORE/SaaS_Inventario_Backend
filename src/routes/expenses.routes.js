@@ -10,6 +10,7 @@ router.get('/:id', requirePermission('expenses.write'), expensesController.getEx
 router.post('/', requirePermission('expenses.write'), expensesController.createExpense);
 router.put('/:id', requirePermission('expenses.write'), expensesController.updateExpense);
 router.delete('/:id', requirePermission('expenses.delete'), expensesController.deleteExpense);
+router.post('/:id/void', requirePermission('expenses.delete'), expensesController.voidExpense);
 router.post('/:id/payments', requirePermission('expenses.write'), expensesController.registerPayment);
 
 module.exports = router;

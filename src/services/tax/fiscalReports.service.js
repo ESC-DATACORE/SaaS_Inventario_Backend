@@ -22,6 +22,7 @@
 const { QueryTypes } = require('sequelize');
 const { sequelize } = require('../../config/database');
 const { getCurrentSchema } = require('../../config/tenantContext');
+const { expenseAdjustmentsSql } = require('./expenseAdjustmentsSql');
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const num = (v) => Number(v) || 0;
@@ -203,9 +204,21 @@ async function expenseBlock(S, r) {
       COALESCE(SUM(e.reteiva_amount), 0) AS reteiva,
       COALESCE(SUM(e.reteica_amount), 0) AS reteica
     FROM "${S}".expenses e
-    WHERE e.tenant_id = :tenantId AND e.purchase_id IS NULL
+    WHERE e.tenant_id = :tenantId AND e.purchase_id IS NULL AND e.status = 'active'
       AND e.expense_date::date BETWEEN :from AND :to
     GROUP BY e.category ORDER BY net DESC`, r);
+  // Notas de Ajuste del DS aceptadas en el período: crédito resta, débito suma
+  // (base e IVA). Las retenciones no cambian: la nota no las ajusta.
+  const adjustments = await q(`
+    SELECT adj.category, COALESCE(SUM(adj.net), 0) AS net, COALESCE(SUM(adj.iva), 0) AS iva
+    FROM (${expenseAdjustmentsSql(S)}) adj GROUP BY adj.category`, r);
+  for (const a of adjustments) {
+    let row = rows.find((x) => x.category === a.category);
+    if (!row) { row = { category: a.category, docs: 0, net: 0, iva: 0, retefuente: 0, reteiva: 0, reteica: 0 }; rows.push(row); }
+    row.net = num(row.net) + num(a.net);
+    row.iva = num(row.iva) + num(a.iva);
+  }
+  rows.sort((x, y) => num(y.net) - num(x.net));
   const sum = (k) => round2(rows.reduce((acc, x) => acc + num(x[k]), 0));
   return {
     by_category: rows.map((x) => ({ category: x.category, label: EXPENSE_LABELS[x.category] || x.category, docs: x.docs, net: round2(x.net), iva: round2(x.iva) })),
@@ -235,9 +248,11 @@ async function equityBlock(S, r) {
     WHERE p.tenant_id = :tenantId AND p.status IN ('received', 'partially_received')
       AND p.purchase_date::date <= :to`, r);
   const [payableExpenses] = await q(`
-    SELECT COALESCE(SUM(GREATEST(e.total_amount - COALESCE(e.total_retentions, 0) - ${PAID_UNTIL('e')}, 0)), 0) AS balance
+    SELECT COALESCE(SUM(GREATEST(e.total_amount - COALESCE(e.total_retentions, 0) - ${PAID_UNTIL('e')}
+      + COALESCE((SELECT SUM(adj.net + adj.iva) FROM (${expenseAdjustmentsSql(S, { withRange: false })}) adj
+                   WHERE adj.expense_id = e.id AND adj.day <= :to), 0), 0)), 0) AS balance
     FROM "${S}".expenses e
-    WHERE e.tenant_id = :tenantId AND e.expense_date::date <= :to`, r);
+    WHERE e.tenant_id = :tenantId AND e.status = 'active' AND e.expense_date::date <= :to`, r);
 
   // Activos fijos vigentes al corte, a su costo histórico (la depreciación
   // fiscal se toma del módulo de activos si se lleva).
@@ -333,9 +348,14 @@ async function dailyBook(tenantId, { from, to }) {
       GROUP BY 1
     ),
     exp AS (
-      SELECT e.expense_date::date AS day, SUM(COALESCE(e.subtotal, e.total_amount - COALESCE(e.tax_amount, 0))) AS net
-      FROM "${S}".expenses e
-      WHERE e.tenant_id = :tenantId AND e.purchase_id IS NULL AND e.expense_date::date BETWEEN :from AND :to
+      SELECT day, SUM(net) AS net FROM (
+        SELECT e.expense_date::date AS day, COALESCE(e.subtotal, e.total_amount - COALESCE(e.tax_amount, 0)) AS net
+        FROM "${S}".expenses e
+        WHERE e.tenant_id = :tenantId AND e.purchase_id IS NULL AND e.status = 'active' AND e.expense_date::date BETWEEN :from AND :to
+        UNION ALL
+        -- Notas de Ajuste del DS, el día en que la DIAN las aceptó.
+        SELECT adj.day, adj.net FROM (${expenseAdjustmentsSql(S)}) adj
+      ) x
       GROUP BY 1
     )
     SELECT days.day, COALESCE(sales.docs, 0) AS sales_docs, COALESCE(sales.net, 0) AS sales_net, COALESCE(sales.iva, 0) AS sales_iva,
