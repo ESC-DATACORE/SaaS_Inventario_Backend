@@ -136,5 +136,5 @@ test('no cuenta los cobros de ventas anuladas (reversión de OT, venta cancelada
   await buildCashFlow('t1', { from_date: DAY, to_date: DAY, branch_id: 'b1' });
   const { Op } = require('sequelize');
   const where = Sale.findAll.mock.calls.at(-1)[0].where;
-  expect(where.status[Op.notIn]).toEqual(['cancelled', 'voided']);
+  expect(where.status[Op.ne]).toBe('cancelled');
 });

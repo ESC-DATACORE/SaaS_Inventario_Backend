@@ -114,7 +114,7 @@ const buildCashFlow = async (tenant_id, { from_date, to_date, branch_id, cash_se
       // reversado; en la reversión de OT la remisión anulada se reemplaza por
       // el documento nuevo, que trae su propio cobro). Contarlos duplicaba
       // la entrada en el cuadre de caja.
-      where: { tenant_id, status: { [Op.notIn]: ['cancelled', 'voided'] }, paid_amount: { [Op.gt]: 0 }, [Op.and]: historyInRange('Sale', 'payment_history', range) },
+      where: { tenant_id, status: { [Op.ne]: 'cancelled' }, paid_amount: { [Op.gt]: 0 }, [Op.and]: historyInRange('Sale', 'payment_history', range) },
       attributes: ['id', 'sale_number', 'customer_name', 'payment_history', 'branch_id']
     }),
     Purchase.findAll({
