@@ -16,6 +16,12 @@
 //   3. Margen: marginReport compara lo cobrado con lo que Meta factura
 //      (pricing_analytics por número) a la TRM del mes, con el sobrecosto
 //      (IVA de servicios digitales, diferencia cambiaria) de la configuración.
+//   4. Nexa en WhatsApp (services/ai/nexaWhatsApp): cada conversación que Nexa
+//      atiende en un día suma 1 en wa_usage_daily con category 'nexa' (aparte
+//      de las categorías de Meta). Se cobra por mes: un paquete que incluye N
+//      conversaciones + las adicionales a una tarifa (nexaLinesForClaim). Si un
+//      mes se factura en dos cortes, el paquete no se repite y lo incluido se
+//      descuenta una sola vez.
 'use strict';
 
 const { Op, QueryTypes } = require('sequelize');
@@ -38,6 +44,15 @@ const DEFAULT_WA_USAGE = Object.freeze({
   cost_overhead_pct: 25,
 });
 
+// Nexa atendiendo clientes por WhatsApp. Costo de IA estimado por conversación
+// (varias respuestas, Groq): ~$60; con el respaldo de Claude, ~$300.
+const NEXA_CATEGORY = 'nexa';
+const DEFAULT_NEXA_PLAN = Object.freeze({
+  package_price: 60000,  // COP al mes
+  included: 300,         // conversaciones incluidas en el paquete
+  excess_rate: 250,      // COP por conversación adicional
+});
+
 /** Categoría de precio de Meta → la nuestra (marketing_lite → marketing, authentication_international → authentication…). */
 function normalizeCategory(category) {
   const c = String(category || '').toLowerCase();
@@ -53,6 +68,28 @@ function coDayOf(at) {
 
 // ───────────────────────────────────────────────────────── configuración
 
+function mergeNexa(raw) {
+  const n = raw && typeof raw === 'object' ? raw : {};
+  const tenants = {};
+  for (const [id, t] of Object.entries(n.tenants || {})) {
+    if (!t || typeof t !== 'object') continue;
+    tenants[id] = {
+      allowed: t.allowed === true,
+      package_price: t.package_price ?? null,
+      included: t.included ?? null,
+      excess_rate: t.excess_rate ?? null,
+    };
+  }
+  return {
+    package_price: n.package_price ?? DEFAULT_NEXA_PLAN.package_price,
+    included: n.included ?? DEFAULT_NEXA_PLAN.included,
+    excess_rate: n.excess_rate ?? DEFAULT_NEXA_PLAN.excess_rate,
+    product_package: n.product_package || null,
+    product_excess: n.product_excess || null,
+    tenants,
+  };
+}
+
 function mergeConfig(raw) {
   const cfg = raw && typeof raw === 'object' ? raw : {};
   return {
@@ -60,6 +97,21 @@ function mergeConfig(raw) {
     products: { ...(cfg.products || {}) },
     min_margin_pct: cfg.min_margin_pct ?? DEFAULT_WA_USAGE.min_margin_pct,
     cost_overhead_pct: cfg.cost_overhead_pct ?? DEFAULT_WA_USAGE.cost_overhead_pct,
+    nexa: mergeNexa(cfg.nexa),
+  };
+}
+
+/** Plan de Nexa de una empresa: el general con lo que Superadmin le cambió. */
+function nexaPlanFor(cfg, tenantId) {
+  const n = cfg.nexa || mergeNexa(null);
+  const t = n.tenants?.[tenantId] || {};
+  const pick = (k) => (t[k] !== null && t[k] !== undefined ? Number(t[k]) : Number(n[k]));
+  return {
+    allowed: t.allowed === true,
+    package_price: pick('package_price'),
+    included: pick('included'),
+    excess_rate: pick('excess_rate'),
+    custom: ['package_price', 'included', 'excess_rate'].some((k) => t[k] !== null && t[k] !== undefined),
   };
 }
 
@@ -82,8 +134,16 @@ async function saveWaUsageConfig(input = {}) {
     products: Object.fromEntries(CATEGORIES.map((k) => [k, (input.products?.[k] !== undefined ? input.products[k] : current.products[k]) || null]).filter(([, v]) => v)),
     min_margin_pct: numIn(input.min_margin_pct ?? current.min_margin_pct, 0, 95, 'El margen mínimo'),
     cost_overhead_pct: numIn(input.cost_overhead_pct ?? current.cost_overhead_pct, 0, 200, 'El sobrecosto'),
+    nexa: {
+      ...current.nexa,
+      package_price: numIn(input.nexa?.package_price ?? current.nexa.package_price, 0, 100000000, 'El valor del paquete de Nexa'),
+      included: Math.round(numIn(input.nexa?.included ?? current.nexa.included, 0, 1000000, 'Las conversaciones incluidas')),
+      excess_rate: numIn(input.nexa?.excess_rate ?? current.nexa.excess_rate, 0, 1000000, 'El valor de la conversación adicional'),
+      product_package: (input.nexa?.product_package !== undefined ? input.nexa.product_package : current.nexa.product_package) || null,
+      product_excess: (input.nexa?.product_excess !== undefined ? input.nexa.product_excess : current.nexa.product_excess) || null,
+    },
   });
-  const ids = Object.values(next.products);
+  const ids = [...Object.values(next.products), next.nexa.product_package, next.nexa.product_excess].filter(Boolean);
   if (ids.length) {
     if (!current.billing_tenant_id) throw httpError(400, 'Elige primero la empresa que factura (Control de acceso por cartera).');
     const found = await inBillingTenant(current.billing_tenant_id, async (tenantId) => {
@@ -96,6 +156,37 @@ async function saveWaUsageConfig(input = {}) {
   await sequelize.query('UPDATE public.platform_billing_config SET wa_usage = :wa::jsonb, updated_at = NOW() WHERE id = 1',
     { replacements: { wa: JSON.stringify(next) } });
   return getWaUsageConfig();
+}
+
+const optNum = (v, min, max, label) => (v === null || v === undefined || v === '' ? null : numIn(v, min, max, label));
+
+/**
+ * Superadmin: habilita Nexa en WhatsApp a una empresa y, si quiere, le pone un
+ * plan distinto al general (null = el general).
+ */
+async function setNexaTenant(tenantId, input = {}) {
+  const { Tenant } = require('../../models');
+  const t = await Tenant.findByPk(tenantId, { attributes: ['id'] });
+  if (!t) throw httpError(404, 'Empresa no encontrada.');
+  const current = await getWaUsageConfig();
+  const prev = current.nexa.tenants[tenantId] || {};
+  const entry = {
+    allowed: input.allowed !== undefined ? input.allowed === true : prev.allowed === true,
+    package_price: input.package_price !== undefined ? optNum(input.package_price, 0, 100000000, 'El valor del paquete') : (prev.package_price ?? null),
+    included: input.included !== undefined ? optNum(input.included, 0, 1000000, 'Las conversaciones incluidas') : (prev.included ?? null),
+    excess_rate: input.excess_rate !== undefined ? optNum(input.excess_rate, 0, 1000000, 'El valor de la conversación adicional') : (prev.excess_rate ?? null),
+  };
+  if (entry.included !== null) entry.included = Math.round(entry.included);
+  const nexa = { ...current.nexa, tenants: { ...current.nexa.tenants, [tenantId]: entry } };
+  const { billing_tenant_id: _b, ...stored } = current;
+  await sequelize.query('UPDATE public.platform_billing_config SET wa_usage = :wa::jsonb, updated_at = NOW() WHERE id = 1',
+    { replacements: { wa: JSON.stringify({ ...stored, nexa }) } });
+  return nexaPlanFor({ nexa }, tenantId);
+}
+
+/** ¿Superadmin le habilitó Nexa en WhatsApp a esta empresa? + su plan. */
+async function nexaPlan(tenantId) {
+  return nexaPlanFor(await getWaUsageConfig(), tenantId);
 }
 
 async function inBillingTenant(billingTenantId, fn) {
@@ -142,8 +233,42 @@ async function recordBillable({ tenantId, phoneNumberId = '', category, at = nul
     VALUES (:tenantId, :phone, :day, :category, 1)
     ON CONFLICT (tenant_id, phone_number_id, day, category) WHERE billing_id IS NULL
     DO UPDATE SET messages = public.wa_usage_daily.messages + 1, updated_at = NOW()`, {
-    replacements: { tenantId, phone: String(phoneNumberId || ''), day: coDayOf(at), category: normalizeCategory(category) },
+    replacements: { tenantId, phone: String(phoneNumberId || ''), day: coDayOf(at), category: category === NEXA_CATEGORY ? NEXA_CATEGORY : normalizeCategory(category) },
   });
+}
+
+/** Una conversación atendida por Nexa (se llama una vez por conversación y día). */
+async function recordNexaConversation({ tenantId, at = null }) {
+  return recordBillable({ tenantId, phoneNumberId: '', category: NEXA_CATEGORY, at });
+}
+
+/**
+ * Líneas del cobro de Nexa para el consumo pendiente, mes por mes.
+ * @param {Array<{month, pending, billed}>} months  conversaciones sin facturar
+ *        (pending) y ya facturadas antes (billed) de cada mes.
+ */
+function nexaLines(months, plan) {
+  const lines = [];
+  for (const { month, pending, billed } of [...months].sort((a, b) => a.month.localeCompare(b.month))) {
+    const cur = Number(pending) || 0;
+    const prev = Number(billed) || 0;
+    if (cur <= 0) continue;
+    const [y, m] = month.split('-');
+    if (prev === 0) {
+      lines.push({
+        category: 'nexa_package', label: `Nexa WhatsApp ${m}/${y}`, month,
+        messages: 1, rate: plan.package_price, amount: Math.round(plan.package_price * 100) / 100,
+      });
+    }
+    const extra = Math.max(0, prev + cur - plan.included) - Math.max(0, prev - plan.included);
+    if (extra > 0) {
+      lines.push({
+        category: 'nexa_extra', label: `Conversaciones adicionales Nexa ${m}/${y}`, month,
+        messages: extra, rate: plan.excess_rate, amount: Math.round(extra * plan.excess_rate * 100) / 100,
+      });
+    }
+  }
+  return lines.filter((l) => l.amount > 0 || l.category === 'nexa_extra');
 }
 
 /** Valor de un conjunto de cantidades por categoría con las tarifas dadas. */
@@ -165,14 +290,19 @@ async function monthUsage(tenantId, month = coToday().slice(0, 7)) {
     WHERE tenant_id = :tenantId AND to_char(day, 'YYYY-MM') = :month
     GROUP BY category`, { replacements: { tenantId, month }, type: QueryTypes.SELECT });
   const cfg = await getWaUsageConfig();
-  const counts = Object.fromEntries(rows.map((r) => [normalizeCategory(r.category), Number(r.messages)]));
+  const nexaRow = rows.find((r) => r.category === NEXA_CATEGORY);
+  const metaRows = rows.filter((r) => r.category !== NEXA_CATEGORY);
+  const counts = {};
+  for (const r of metaRows) counts[normalizeCategory(r.category)] = (counts[normalizeCategory(r.category)] || 0) + Number(r.messages);
   const priced = priceUsage(counts, cfg.rates);
   return {
     month,
     ...priced,
-    billed_messages: rows.reduce((a, r) => a + Number(r.billed), 0),
+    billed_messages: metaRows.reduce((a, r) => a + Number(r.billed), 0),
     // La empresa ve el valor solo si Pitbox se lo cobra (cliente ligado en la empresa que factura).
     rates: cfg.rates,
+    nexa_conversations: Number(nexaRow?.messages || 0),
+    nexa_plan: (({ allowed, package_price, included, excess_rate }) => ({ allowed, package_price, included, excess_rate }))(nexaPlanFor(cfg, tenantId)),
   };
 }
 
@@ -195,27 +325,50 @@ async function claimUsage({ tenantId, billingTenantId, usageTo, recurringInvoice
     const pending = await sequelize.query(`
       SELECT category, SUM(messages)::int AS messages, MIN(day) AS first_day
       FROM public.wa_usage_daily
-      WHERE tenant_id = :tenantId AND billing_id IS NULL AND day <= :usageTo
-      GROUP BY category`, { replacements: { tenantId, usageTo }, type: QueryTypes.SELECT, transaction });
+      WHERE tenant_id = :tenantId AND billing_id IS NULL AND day <= :usageTo AND category <> :nexa
+      GROUP BY category`, { replacements: { tenantId, usageTo, nexa: NEXA_CATEGORY }, type: QueryTypes.SELECT, transaction });
     const counts = {};
     for (const r of pending) {
       const k = normalizeCategory(r.category);
       counts[k] = (counts[k] || 0) + Number(r.messages);
     }
     const priced = priceUsage(counts, cfg.rates);
-    if (!priced.lines.length) return null;
     const noProduct = priced.lines.filter((l) => !cfg.products[l.category]);
     if (noProduct.length) {
       throw httpError(400, `Falta el producto para cobrar los mensajes de ${noProduct.map((l) => l.label).join(', ')} (Superadmin → Control de acceso por cartera → Consumo de WhatsApp).`);
     }
-    const lines = priced.lines.map((l) => ({ ...l, product_id: cfg.products[l.category] }));
-    const usageFrom = pending.map((r) => String(r.first_day).slice(0, 10)).sort()[0];
+    const metaLines = priced.lines.map((l) => ({ ...l, product_id: cfg.products[l.category] }));
+
+    // Nexa: por mes, contra lo que ya se facturó de ese mes en cortes anteriores.
+    const nexaMonths = await sequelize.query(`
+      SELECT to_char(day, 'YYYY-MM') AS month,
+             SUM(CASE WHEN billing_id IS NULL AND day <= :usageTo THEN messages ELSE 0 END)::int AS pending,
+             SUM(CASE WHEN billing_id IS NOT NULL THEN messages ELSE 0 END)::int AS billed,
+             MIN(CASE WHEN billing_id IS NULL AND day <= :usageTo THEN day END) AS first_day
+      FROM public.wa_usage_daily
+      WHERE tenant_id = :tenantId AND category = :nexa
+      GROUP BY 1`, { replacements: { tenantId, usageTo, nexa: NEXA_CATEGORY }, type: QueryTypes.SELECT, transaction });
+    const nexaPending = nexaMonths.filter((r) => Number(r.pending) > 0);
+    const nLines = nexaLines(nexaPending, nexaPlanFor(cfg, tenantId));
+    if (nLines.length) {
+      const missing = nLines.some((l) => (l.category === 'nexa_package' ? !cfg.nexa.product_package : !(cfg.nexa.product_excess || cfg.nexa.product_package)));
+      if (missing) throw httpError(400, 'Falta el producto para cobrar Nexa en WhatsApp (Superadmin → Control de acceso por cartera → Consumo de WhatsApp).');
+    }
+    const nexaLinesWithProduct = nLines.map((l) => ({
+      ...l, product_id: l.category === 'nexa_package' ? cfg.nexa.product_package : (cfg.nexa.product_excess || cfg.nexa.product_package),
+    }));
+
+    if (!metaLines.length && !nexaPending.length) return null;
+    const lines = [...metaLines, ...nexaLinesWithProduct];
+    const total = lines.reduce((a, l) => a + l.amount, 0);
+    const usageFrom = [...pending.map((r) => r.first_day), ...nexaPending.map((r) => r.first_day)]
+      .filter(Boolean).map((d) => (d instanceof Date ? d.toISOString() : String(d)).slice(0, 10)).sort()[0];
 
     const [billing] = await sequelize.query(`
       INSERT INTO public.wa_usage_billings (tenant_id, billing_tenant_id, recurring_invoice_id, period_date, usage_to, lines, total)
       VALUES (:tenantId, :billingTenantId, :recurringInvoiceId, :periodDate, :usageTo, :lines::jsonb, :total)
       RETURNING id`, {
-      replacements: { tenantId, billingTenantId, recurringInvoiceId, periodDate, usageTo, lines: JSON.stringify(lines), total: priced.total },
+      replacements: { tenantId, billingTenantId, recurringInvoiceId, periodDate, usageTo, lines: JSON.stringify(lines), total },
       type: QueryTypes.SELECT, transaction,
     });
     // Mismo filtro que la suma de arriba, dentro de la misma transacción: lo
@@ -225,7 +378,10 @@ async function claimUsage({ tenantId, billingTenantId, usageTo, recurringInvoice
       WHERE tenant_id = :tenantId AND billing_id IS NULL AND day <= :usageTo`, {
       replacements: { id: billing.id, tenantId, usageTo }, transaction,
     });
-    return { id: billing.id, lines, total: priced.total, messages: priced.messages, usage_from: usageFrom, usage_to: usageTo };
+    return {
+      id: billing.id, lines, total, messages: priced.messages, usage_from: usageFrom, usage_to: usageTo,
+      nexa_conversations: nexaPending.reduce((a, r) => a + Number(r.pending), 0),
+    };
   });
 }
 
@@ -262,13 +418,24 @@ const fmtDay = (d) => { const [y, m, dd] = String(d).slice(0, 10).split('-'); re
 
 /** Texto para las notas de la factura. */
 function usageNote(claim) {
-  const parts = claim.lines.map((l) => `${l.messages} ${l.label.toLowerCase()}`).join(', ');
-  return `Consumo de WhatsApp del ${fmtDay(claim.usage_from)} al ${fmtDay(claim.usage_to)}: ${parts}.`;
+  const meta = claim.lines.filter((l) => !String(l.category).startsWith('nexa'));
+  const nexa = claim.lines.filter((l) => String(l.category).startsWith('nexa'));
+  const notes = [];
+  if (meta.length) {
+    const parts = meta.map((l) => `${l.messages} ${l.label.toLowerCase()}`).join(', ');
+    notes.push(`Consumo de WhatsApp del ${fmtDay(claim.usage_from)} al ${fmtDay(claim.usage_to)}: ${parts}.`);
+  }
+  if (nexa.length || claim.nexa_conversations) {
+    const mm = (month) => { const [y, m] = String(month || '').split('-'); return `${m}/${y}`; };
+    const parts = nexa.map((l) => (l.category === 'nexa_package' ? `paquete ${mm(l.month)}` : `${l.messages} adicionales en ${mm(l.month)}`)).join(', ');
+    notes.push(`Nexa en WhatsApp: ${claim.nexa_conversations || 0} conversaciones atendidas hasta el ${fmtDay(claim.usage_to)}${parts ? ` (${parts})` : ''}.`);
+  }
+  return notes.join('\n');
 }
 
 /** Líneas de venta (formato del controlador de ventas) del consumo reservado. */
 function saleItemsForClaim(claim) {
-  return claim.lines.map((l) => ({
+  return claim.lines.filter((l) => Number(l.messages) > 0 && Number(l.amount) > 0).map((l) => ({
     product_id: l.product_id,
     item_type: 'service',
     quantity: l.messages,
@@ -336,7 +503,9 @@ async function marginReport(month = coToday().slice(0, 7), { tenantWhere = {} } 
   const factor = 1 + Number(cfg.cost_overhead_pct || 0) / 100;
   const rows = tenants.map((t) => {
     const counts = {};
-    for (const u of usage.filter((x) => x.tenant_id === t.id)) {
+    const nexaConversations = usage.filter((x) => x.tenant_id === t.id && x.category === NEXA_CATEGORY)
+      .reduce((a, u) => a + Number(u.messages), 0);
+    for (const u of usage.filter((x) => x.tenant_id === t.id && x.category !== NEXA_CATEGORY)) {
       const k = normalizeCategory(u.category);
       counts[k] = (counts[k] || 0) + Number(u.messages);
     }
@@ -361,8 +530,9 @@ async function marginReport(month = coToday().slice(0, 7), { tenantWhere = {} } 
       meta_cost_cop: costCop,
       margin_pct: marginPct,
       below_min: marginPct != null && marginPct < Number(cfg.min_margin_pct),
+      nexa_conversations: nexaConversations,
     };
-  }).filter((r) => r.messages > 0 || r.meta_cost_usd > 0)
+  }).filter((r) => r.messages > 0 || r.meta_cost_usd > 0 || r.nexa_conversations > 0)
     .sort((a, b) => b.revenue - a.revenue);
 
   const total = (k) => rows.reduce((a, r) => a + (Number(r[k]) || 0), 0);
@@ -388,6 +558,13 @@ module.exports = {
   CATEGORIES,
   CATEGORY_LABELS,
   DEFAULT_WA_USAGE,
+  DEFAULT_NEXA_PLAN,
+  NEXA_CATEGORY,
+  nexaPlanFor,
+  nexaPlan,
+  setNexaTenant,
+  nexaLines,
+  recordNexaConversation,
   normalizeCategory,
   coDayOf,
   mergeConfig,

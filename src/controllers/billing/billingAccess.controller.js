@@ -127,7 +127,7 @@ const waUsage = () => require('../../services/billing/waUsage.service');
 async function getWaUsage(req, res) {
   try {
     const cfg = await waUsage().getWaUsageConfig();
-    res.json({ success: true, data: { config: cfg, products: await waUsage().describeProducts(cfg.products) } });
+    res.json({ success: true, data: { config: cfg, products: await describeAll(cfg) } });
   } catch (err) { fail(res, err, 'getWaUsage'); }
 }
 
@@ -135,8 +135,26 @@ async function saveWaUsage(req, res) {
   try {
     const cfg = await waUsage().saveWaUsageConfig(req.body || {});
     audit({ user_id: req.user?.id, action: 'billing_access.wa_usage', entity: 'platform_billing_config', changes: cfg, req });
-    res.json({ success: true, data: { config: cfg, products: await waUsage().describeProducts(cfg.products) } });
+    res.json({ success: true, data: { config: cfg, products: await describeAll(cfg) } });
   } catch (err) { fail(res, err, 'saveWaUsage'); }
+}
+
+/** Productos de Meta y de Nexa con su nombre, para la pantalla. */
+function describeAll(cfg) {
+  return waUsage().describeProducts({
+    ...cfg.products,
+    ...(cfg.nexa?.product_package ? { nexa_package: cfg.nexa.product_package } : {}),
+    ...(cfg.nexa?.product_excess ? { nexa_excess: cfg.nexa.product_excess } : {}),
+  });
+}
+
+/** PUT /wa-usage/nexa/:tenantId — habilitar Nexa en WhatsApp a una empresa y su plan. */
+async function saveNexaTenant(req, res) {
+  try {
+    const plan = await waUsage().setNexaTenant(req.params.tenantId, req.body || {});
+    audit({ user_id: req.user?.id, action: 'billing_access.nexa_tenant', entity: 'tenant', entity_id: req.params.tenantId, changes: plan, req });
+    res.json({ success: true, data: plan });
+  } catch (err) { fail(res, err, 'saveNexaTenant'); }
 }
 
 async function searchWaUsageProducts(req, res) {
@@ -154,5 +172,5 @@ async function waUsageMargin(req, res) {
 
 module.exports = {
   status, statement, refresh, publicStatement, publicRefresh, getConfig, saveConfig, searchCustomers, saveTenant, evaluateTenant,
-  getWaUsage, saveWaUsage, searchWaUsageProducts, waUsageMargin,
+  getWaUsage, saveWaUsage, searchWaUsageProducts, waUsageMargin, saveNexaTenant,
 };

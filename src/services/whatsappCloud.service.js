@@ -762,6 +762,8 @@ async function simulateInboundDemo({
     ? await runWithTenantSchema(tenant.schema_name, run)
     : await run();
   emitConversationEvent(tenantId, fresh || conv, msg);
+  // Modo demo: Nexa también responde (sin cobro), para mostrarla.
+  try { require('./ai/nexaWhatsApp').onInbound({ tenantId, conversationId: conv.id }); } catch (_) { /* opcional */ }
   return { conversation: fresh || conv, message: msg };
 }
 
@@ -1037,6 +1039,16 @@ async function ingestInboundWhatsApp({
     return tenant.schema_name ? runWithTenantSchema(tenant.schema_name, run) : run();
   })();
   emitConversationEvent(tenant.id, freshConv || conv, msg);
+
+  // Nexa: el cliente escribió → puede responder; un asesor escribió desde la
+  // app del celular (coexistencia) → se aparta. Sin await: no demora el webhook.
+  try {
+    const nexa = require('./ai/nexaWhatsApp');
+    if (source === 'app_echo') nexa.pauseForHuman(tenant.id, conv.id);
+    else nexa.onInbound({ tenantId: tenant.id, conversationId: conv.id });
+  } catch (err) {
+    logger.warn(`[WA Cloud] Nexa: ${err.message}`);
+  }
 
   return { tenantId: tenant.id, conversationId: conv.id, messageId: msg.id };
 }

@@ -22,6 +22,8 @@ router.get('/status', ctrl.getWhatsAppStatus);
 router.get('/usage', checkRole('admin'), ctrl.getUsage);
 router.get('/auto-send', checkRole('admin'), ctrl.getAutoSend);
 router.put('/auto-send', checkRole('admin'), ctrl.setAutoSend);
+router.get('/nexa', ctrl.getNexaSettings);
+router.put('/nexa', checkRole('admin'), ctrl.saveNexaSettings);
 router.post('/embedded-signup/complete', checkRole('admin'), ctrl.completeEmbeddedSignup);
 router.post('/connect-token', checkRole('admin'), ctrl.connectWithToken);
 router.put('/webhook-verify-token', checkRole('admin'), ctrl.setWebhookVerifyToken);
@@ -56,6 +58,7 @@ router.post(
 router.post('/conversations/:id/read', ctrl.markRead);
 router.post('/conversations/:id/assign', ctrl.assignConversation);
 router.post('/conversations/:id/ai/suggest', ctrl.suggestReply);
+router.post('/conversations/:id/nexa', ctrl.setConversationNexa);
 router.post('/conversations/:id/ai/summarize', ctrl.summarizeConversation);
 
 router.post('/templates/sync', checkRole('admin'), ctrl.syncTemplates);

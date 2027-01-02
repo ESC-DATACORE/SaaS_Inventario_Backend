@@ -17,5 +17,7 @@ router.get('/wa-usage', checkPermission('superadmin.view_all'), ctrl.getWaUsage)
 router.put('/wa-usage', checkPermission('superadmin.manage_all'), ctrl.saveWaUsage);
 router.get('/wa-usage/products', checkPermission('superadmin.view_all'), ctrl.searchWaUsageProducts);
 router.get('/wa-usage/margin', checkPermission('superadmin.view_all'), ctrl.waUsageMargin);
+// Nexa atendiendo clientes por WhatsApp: habilitar por empresa y plan propio.
+router.put('/wa-usage/nexa/:tenantId', checkPermission('superadmin.manage_all'), ctrl.saveNexaTenant);
 
 module.exports = router;

@@ -13,7 +13,13 @@ const WaConversation = sequelize.define('WaConversation', {
   last_message_at: { type: DataTypes.DATE, allowNull: true }, // fecha del último mensaje
   last_inbound_at: { type: DataTypes.DATE, allowNull: true }, // fecha del último mensaje entrante
   unread_count: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 }, // cantidad de mensajes no leídos
-  ai_enabled: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false }, // si la conversación tiene IA habilitada para responder preguntas
+  ai_enabled: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false }, // Nexa responde esta conversación (services/ai/nexaWhatsApp)
+  ai_paused_until: { type: DataTypes.DATE, allowNull: true }, // Nexa callada hasta esta hora (asesor escribió / cliente pidió persona)
+  ai_pause_reason: { type: DataTypes.STRING(20), allowNull: true }, // human | handoff | limit
+  ai_lock_until: { type: DataTypes.DATE, allowNull: true },
+  ai_billed_day: { type: DataTypes.DATEONLY, allowNull: true }, // último día contado para el cobro
+  ai_replies_day: { type: DataTypes.DATEONLY, allowNull: true },
+  ai_replies_count: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
   is_pinned: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
   priority: { type: DataTypes.STRING(16), allowNull: false, defaultValue: 'normal' }, // normal | high | urgent
   follow_up_at: { type: DataTypes.DATE, allowNull: true },

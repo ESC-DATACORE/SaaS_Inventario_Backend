@@ -150,6 +150,14 @@ async function issuePeriod(tenantId, contract, period, userId) {
       const items = waMode === 'only' ? [] : await saleItemsFor(tenantId, contract);
       const waUsage = claim && require('../billing/waUsage.service');
       if (claim) items.push(...waUsage.saleItemsForClaim(claim));
+      if (claim && waMode === 'only' && !items.length) {
+        // Solo conversaciones de Nexa dentro del paquete que ya se cobró este
+        // mes: quedan contadas (no se devuelven) y no hay nada que facturar.
+        const message = 'Consumo dentro del paquete de Nexa ya facturado: no se factura';
+        claim = null;
+        await run.update({ status: 'skipped', message });
+        return { status: 'skipped', message };
+      }
       const notes = [contract.notes, `${contract.name} — período ${periodLabel(contract, period)}`, claim && waUsage.usageNote(claim)].filter(Boolean).join('\n');
       const created = await invoke(salesController.create, {
         ...baseReq,

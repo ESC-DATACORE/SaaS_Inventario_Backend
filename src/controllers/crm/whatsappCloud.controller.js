@@ -343,6 +343,8 @@ const sendConversationText = async (req, res) => {
       userId: req.user.id,
       source: 'api',
     });
+    // Un asesor tomó la conversación: Nexa se aparta por un rato.
+    require('../../services/ai/nexaWhatsApp').pauseForHuman(req.tenant_id, conv.id);
 
     res.json({ success: true, data });
   } catch (error) {
@@ -854,6 +856,7 @@ const sendConversationMedia = async (req, res) => {
       userId: req.user.id,
       source: 'api',
     });
+    require('../../services/ai/nexaWhatsApp').pauseForHuman(req.tenant_id, conv.id);
 
     res.json({ success: true, data });
   } catch (error) {
@@ -869,6 +872,35 @@ const sendConversationMedia = async (req, res) => {
     });
   }
 };
+
+/** GET/PUT /whatsapp-cloud/nexa — Nexa atendiendo a los clientes por WhatsApp. */
+async function getNexaSettings(req, res) {
+  try {
+    res.json({ success: true, data: await require('../../services/ai/nexaWhatsApp').getSettings(req.tenant_id) });
+  } catch (error) {
+    packError(res, error, 'No se pudo consultar la configuración de Nexa');
+  }
+}
+
+async function saveNexaSettings(req, res) {
+  try {
+    res.json({ success: true, data: await require('../../services/ai/nexaWhatsApp').saveSettings(req.tenant_id, req.body || {}) });
+  } catch (error) {
+    packError(res, error, 'No se pudo guardar la configuración de Nexa');
+  }
+}
+
+/** POST /whatsapp-cloud/conversations/:id/nexa { action: on | off | resume } */
+async function setConversationNexa(req, res) {
+  try {
+    const conv = await loadAccessibleConversation(req, req.params.id);
+    if (!conv) return res.status(404).json({ success: false, message: 'Conversación no encontrada' });
+    await require('../../services/ai/nexaWhatsApp').setConversationAi(req.tenant_id, conv, req.body?.action);
+    res.json({ success: true, data: await loadAccessibleConversation(req, conv.id) });
+  } catch (error) {
+    packError(res, error, 'No se pudo cambiar Nexa en esta conversación');
+  }
+}
 
 /** GET/PUT /whatsapp-cloud/auto-send — enviar facturas y remisiones al emitirlas. */
 async function getAutoSend(req, res) {
@@ -951,6 +983,9 @@ module.exports = {
   startCampaign,
   suggestReply,
   summarizeConversation,
+  getNexaSettings,
+  saveNexaSettings,
+  setConversationNexa,
   setDemoMode,
   simulateInbound,
   updateConversationMeta,
