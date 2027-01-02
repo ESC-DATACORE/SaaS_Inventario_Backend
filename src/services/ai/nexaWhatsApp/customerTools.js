@@ -109,7 +109,7 @@ const TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'buscar_productos',
-      description: 'Busca productos o repuestos de la empresa: nombre, precio (IVA incluido) y si hay disponibilidad. Solo si la empresa permite dar precios por WhatsApp.',
+      description: 'Busca productos o repuestos de la empresa: código, nombre, precio (IVA incluido, si la empresa permite darlo) y si hay disponibilidad. El código sirve para armar una cotización.',
       parameters: {
         type: 'object',
         properties: { texto: { type: 'string', description: 'Lo que busca el cliente (ej. "pastillas de freno NKD 125", "aceite 20W50").' } },
@@ -124,7 +124,10 @@ const TOOL_DEFINITIONS = [
       description: 'Pasa la conversación a una persona del equipo y deja de responder. Úsala si el cliente pide hablar con alguien, está molesto, quiere negociar, agendar algo que no puedes resolver, o si no tienes la información para ayudarle.',
       parameters: {
         type: 'object',
-        properties: { motivo: { type: 'string', description: 'Resumen corto de lo que necesita el cliente, para el asesor.' } },
+        properties: {
+          motivo: { type: 'string', description: 'Resumen corto de lo que necesita el cliente, para el asesor.' },
+          quiere_comprar: { type: 'boolean', description: 'true si el cliente ya decidió comprar o pregunta cómo pagar / cuándo lo recoge.' },
+        },
         required: ['motivo'],
       },
     },
@@ -134,7 +137,9 @@ const TOOL_DEFINITIONS = [
 const needCustomer = (ctx) => (ctx.customerIds.length ? null : {
   success: false,
   sin_cliente: true,
-  message: 'Este número de WhatsApp no está registrado como cliente de la empresa: no se pueden consultar sus datos. Ofrécele pasar con un asesor o pídele que escriba desde el número que dejó registrado.',
+  message: ctx.settings?.sales_mode
+    ? 'Este número no está registrado como cliente: no tiene órdenes, facturas ni cotizaciones que consultar. Si escribió desde otro número, pídele que escriba desde el que dejó registrado. Si quiere comprar algo, ayúdale y regístralo como prospecto.'
+    : 'Este número de WhatsApp no está registrado como cliente de la empresa: no se pueden consultar sus datos. Ofrécele pasar con un asesor o pídele que escriba desde el número que dejó registrado.',
 });
 
 async function consultar_mis_ordenes(args, ctx) {
@@ -272,9 +277,10 @@ async function consultar_mis_cotizaciones(_args, ctx) {
 }
 
 async function buscar_productos(args, ctx) {
-  if (!ctx.settings.share_prices) {
+  if (!ctx.settings.share_prices && !ctx.settings.sales_mode) {
     return { success: false, message: 'La empresa no da precios ni disponibilidad por este medio: ofrece pasar con un asesor.' };
   }
+  const showPrice = ctx.settings.share_prices;
   const term = String(args.texto || '').trim().slice(0, 80);
   if (term.length < 2) return { success: false, message: 'Pide al cliente más detalle de lo que busca.' };
   const { Product } = require('../../../models');
@@ -285,7 +291,7 @@ async function buscar_productos(args, ctx) {
       is_active: true,
       [Op.and]: words.map((w) => ({ [Op.or]: [{ name: { [Op.iLike]: `%${w}%` } }, { sku: { [Op.iLike]: `%${w}%` } }, { brand: { [Op.iLike]: `%${w}%` } }] })),
     },
-    attributes: ['name', 'sku', 'brand', 'sale_price', 'base_price', 'has_tax', 'tax_percentage', 'price_includes_tax', 'track_inventory', 'available_stock', 'current_stock', 'product_type', 'is_labor'],
+    attributes: ['id', 'name', 'sku', 'brand', 'sale_price', 'base_price', 'has_tax', 'tax_percentage', 'price_includes_tax', 'track_inventory', 'available_stock', 'current_stock', 'product_type', 'is_labor'],
     order: [['name', 'ASC']],
     limit: 6,
   });
@@ -299,9 +305,10 @@ async function buscar_productos(args, ctx) {
       const stock = Number(p.available_stock ?? p.current_stock ?? 0);
       const isService = p.product_type === 'service' || p.is_labor;
       return {
+        codigo: p.sku || p.id,
         nombre: p.name,
         marca: p.brand || null,
-        precio_iva_incluido: price > 0 ? money(price) : 'Consultar con un asesor',
+        precio_iva_incluido: !showPrice ? 'Lo confirma el asesor en la cotización' : (price > 0 ? money(price) : 'Consultar con un asesor'),
         disponibilidad: isService || !p.track_inventory ? 'Consultar' : (stock > 0 ? 'Disponible' : 'Agotado'),
       };
     }),

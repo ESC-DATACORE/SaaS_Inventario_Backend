@@ -55,6 +55,7 @@ describe('configuración y estado', () => {
   test('por defecto apagada, atiende todas, sin precios', () => {
     expect(nexa.mergeSettings(undefined)).toEqual({
       enabled: false, mode: 'all', business_info: '', share_prices: false, max_replies_per_day: 12, monthly_cap: 0, pause_hours: 12,
+      sales_mode: true, lead_owner_user_id: null, followup_enabled: true, followup_hours: 3,
     });
   });
 

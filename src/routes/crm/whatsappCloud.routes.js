@@ -59,6 +59,7 @@ router.post('/conversations/:id/read', ctrl.markRead);
 router.post('/conversations/:id/assign', ctrl.assignConversation);
 router.post('/conversations/:id/ai/suggest', ctrl.suggestReply);
 router.post('/conversations/:id/nexa', ctrl.setConversationNexa);
+router.post('/conversations/:id/customer', ctrl.linkConversationCustomer);
 router.post('/conversations/:id/ai/summarize', ctrl.summarizeConversation);
 
 router.post('/templates/sync', checkRole('admin'), ctrl.syncTemplates);

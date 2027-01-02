@@ -873,6 +873,62 @@ const sendConversationMedia = async (req, res) => {
   }
 };
 
+/**
+ * POST /whatsapp-cloud/conversations/:id/customer — liga el chat a un cliente.
+ * Body: { customer_id } (uno que ya existe) o { new_customer: {...} } (alta
+ * rápida: si la cédula/NIT ya está registrada, se usa ese cliente, igual que
+ * en la OT rápida). El celular del chat se guarda en el cliente nuevo.
+ */
+async function linkConversationCustomer(req, res) {
+  try {
+    const conv = await loadAccessibleConversation(req, req.params.id);
+    if (!conv) return res.status(404).json({ success: false, message: 'Conversación no encontrada' });
+    const { customer_id: customerId, new_customer: nc } = req.body || {};
+    let customer = null;
+    if (customerId) {
+      customer = await Customer.findOne({ where: { id: customerId, tenant_id: req.tenant_id } });
+      if (!customer) return res.status(404).json({ success: false, message: 'Cliente no encontrado' });
+    } else if (nc && typeof nc === 'object') {
+      if (!String(nc.first_name || '').trim()) return res.status(400).json({ success: false, message: 'El nombre del cliente es obligatorio' });
+      const taxId = String(nc.tax_id || '').replace(/[^0-9A-Za-z]/g, '') || null;
+      if (taxId) customer = await Customer.findOne({ where: { tenant_id: req.tenant_id, tax_id: taxId } });
+      if (!customer) {
+        const digits = String(conv.wa_contact_phone || '').replace(/\D/g, '');
+        const local = /^57\d{10}$/.test(digits) ? digits.slice(2) : digits;
+        const customersCtrl = require('../sales/customers.controller');
+        const { callControllerAsTool } = require('../../services/ai/callControllerAsTool');
+        const created = await callControllerAsTool(customersCtrl.create, req, {
+          body: {
+            customer_type: nc.customer_type || 'individual',
+            first_name: String(nc.first_name).trim(),
+            last_name: String(nc.last_name || '').trim(),
+            business_name: nc.business_name || undefined,
+            document_type: nc.document_type || '13',
+            tax_id: taxId || undefined,
+            email: String(nc.email || '').trim() || undefined,
+            mobile: local,
+            mobile_country_code: /^57\d{10}$/.test(digits) ? '57' : undefined,
+            phone: local,
+          },
+        });
+        customer = created?.data;
+      }
+    } else {
+      return res.status(400).json({ success: false, message: 'Indica el cliente' });
+    }
+    await conv.update({ customer_id: customer.id });
+    const fresh = await loadAccessibleConversation(req, conv.id);
+    try {
+      const { emitWaTenant } = require('../../services/whatsappNotifications.socket');
+      emitWaTenant(req.tenant_id, 'wa:conversation-updated', { conversation: fresh });
+    } catch (_) {}
+    res.json({ success: true, data: fresh });
+  } catch (error) {
+    if (error.statusCode && error.payload) return res.status(error.statusCode).json(error.payload);
+    packError(res, error, 'No se pudo guardar el cliente');
+  }
+}
+
 /** GET/PUT /whatsapp-cloud/nexa — Nexa atendiendo a los clientes por WhatsApp. */
 async function getNexaSettings(req, res) {
   try {
@@ -986,6 +1042,7 @@ module.exports = {
   getNexaSettings,
   saveNexaSettings,
   setConversationNexa,
+  linkConversationCustomer,
   setDemoMode,
   simulateInbound,
   updateConversationMeta,

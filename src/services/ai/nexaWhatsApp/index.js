@@ -24,7 +24,16 @@ const logger = require('../../../config/logger');
 const { runWithTenantSchema } = require('../../../config/tenantContext');
 const { coToday } = require('../../../utils/colombiaTime');
 const { chatCompletion } = require('../aiClient');
-const tools = require('./customerTools');
+const customerTools = require('./customerTools');
+const salesTools = require('./salesTools');
+
+// Tools del turno: las de consulta siempre; las de venta si la empresa usa Nexa para vender.
+function toolsFor(settings) {
+  return {
+    definitions: settings.sales_mode ? [...customerTools.TOOL_DEFINITIONS, ...salesTools.TOOL_DEFINITIONS] : customerTools.TOOL_DEFINITIONS,
+    executors: settings.sales_mode ? { ...customerTools.TOOL_EXECUTORS, ...salesTools.TOOL_EXECUTORS } : customerTools.TOOL_EXECUTORS,
+  };
+}
 
 const DEBOUNCE_MS = Number(process.env.NEXA_WA_DEBOUNCE_MS || 4000);
 const MAX_TOOL_ITERATIONS = 4;
@@ -39,6 +48,10 @@ const DEFAULT_SETTINGS = Object.freeze({
   max_replies_per_day: 12,  // por conversación; al llegar, pasa a un asesor
   monthly_cap: 0,           // conversaciones al mes (0 = sin tope); al llegar, deja de atender chats nuevos
   pause_hours: 12,          // cuánto se aparta cuando entra un asesor
+  sales_mode: true,         // atiende prospectos: los registra, abre el negocio y deja cotizaciones en borrador
+  lead_owner_user_id: null, // asesor de los negocios que abre Nexa (null = reglas del CRM)
+  followup_enabled: true,   // escribe una vez al cliente de un negocio que dejó de responder
+  followup_hours: 3,        // horas de silencio antes del seguimiento (dentro de las 24 h gratis)
 });
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
@@ -55,6 +68,10 @@ function mergeSettings(raw) {
     max_replies_per_day: Number.isFinite(Number(s.max_replies_per_day)) ? Number(s.max_replies_per_day) : DEFAULT_SETTINGS.max_replies_per_day,
     monthly_cap: Number.isFinite(Number(s.monthly_cap)) ? Number(s.monthly_cap) : 0,
     pause_hours: Number.isFinite(Number(s.pause_hours)) ? Number(s.pause_hours) : DEFAULT_SETTINGS.pause_hours,
+    sales_mode: s.sales_mode !== false,
+    lead_owner_user_id: s.lead_owner_user_id || null,
+    followup_enabled: s.followup_enabled !== false,
+    followup_hours: Number.isFinite(Number(s.followup_hours)) ? Number(s.followup_hours) : DEFAULT_SETTINGS.followup_hours,
   };
 }
 
@@ -92,7 +109,16 @@ async function saveSettings(tenantId, input = {}) {
     max_replies_per_day: input.max_replies_per_day !== undefined ? intIn(input.max_replies_per_day, 1, 100, 'Las respuestas por conversación al día') : current.max_replies_per_day,
     monthly_cap: input.monthly_cap !== undefined ? intIn(input.monthly_cap || 0, 0, 1000000, 'El tope de conversaciones al mes') : current.monthly_cap,
     pause_hours: input.pause_hours !== undefined ? intIn(input.pause_hours, 1, 168, 'Las horas de pausa') : current.pause_hours,
+    sales_mode: input.sales_mode !== undefined ? input.sales_mode === true : current.sales_mode,
+    lead_owner_user_id: input.lead_owner_user_id !== undefined ? (input.lead_owner_user_id || null) : current.lead_owner_user_id,
+    followup_enabled: input.followup_enabled !== undefined ? input.followup_enabled === true : current.followup_enabled,
+    followup_hours: input.followup_hours !== undefined ? intIn(input.followup_hours, 1, 20, 'Las horas antes del seguimiento') : current.followup_hours,
   };
+  if (next.lead_owner_user_id) {
+    const { User } = require('../../../models');
+    const owner = await User.findOne({ where: { id: next.lead_owner_user_id, tenant_id: tenantId, is_active: true }, attributes: ['id'] });
+    if (!owner) throw httpError(400, 'El asesor elegido no es un usuario activo de tu empresa.');
+  }
   if (next.enabled) {
     const plan = await waUsage.nexaPlan(tenantId);
     if (!plan.allowed) throw httpError(403, 'Nexa en WhatsApp no está habilitada para tu empresa. Pídesela a Pitbox.');
@@ -238,8 +264,16 @@ ${settings.business_info.trim() || '(sin información adicional)'}
 Sedes:
 ${sedes}
 
-${settings.share_prices ? 'Puedes dar precios de referencia y disponibilidad de productos con la búsqueda de productos.' : 'No das precios ni disponibilidad de productos: si los preguntan, pasa a un asesor.'}
-
+${settings.share_prices ? 'Puedes dar precios de referencia y disponibilidad de productos con la búsqueda de productos.' : (settings.sales_mode ? 'No das precios: si los preguntan, di que el asesor los confirma en la cotización.' : 'No das precios ni disponibilidad de productos: si los preguntan, pasa a un asesor.')}
+${settings.sales_mode ? `
+También eres el asesor comercial de la empresa por WhatsApp:
+- Si la persona quiere comprar algo o pide un servicio, averigua qué necesita (para qué vehículo, qué producto o trabajo, cantidad) con preguntas cortas, de a una.
+- Busca los productos y recomiéndale las opciones que encuentres, sin inventar ninguna.
+- Si no es cliente, pídele su nombre (y, si quiere, cédula y correo) y regístralo como prospecto con lo que necesita. Si ya es cliente, igual registra lo que necesita para abrir el negocio.
+- Si quiere una cotización, ármala con los códigos de la búsqueda: queda en borrador y un asesor se la envía. No des un total definitivo.
+- Si ya decidió comprar, pregunta cómo pagar o cuándo recoger, pasa a un asesor indicando que quiere comprar.
+- Sé amable y útil, sin presionar. Nunca prometas descuentos, entregas ni disponibilidad que no esté en la búsqueda.
+` : ''}
 Fecha y hora actual: ${now}.
 ${customerName ? `El cliente se llama ${customerName}.` : 'No se sabe el nombre del cliente.'}`;
 }
@@ -310,6 +344,98 @@ async function countForBilling(tenantId, conv) {
   if (n === 1) await require('../../billing/waUsage.service').recordNexaConversation({ tenantId });
 }
 
+/** Lo que hizo Nexa como vendedora: marca el chat, deja nota y avisa al equipo. */
+async function applySalesEvents(tenantId, conv, ctx) {
+  const events = ctx.salesEvent || [];
+  if (!events.length && !ctx.hotLead && !ctx.markLead) return;
+  const marks = Array.isArray(conv.marks) ? [...conv.marks] : [];
+  if ((ctx.markLead || events.length) && !marks.includes('nexa_lead')) marks.push('nexa_lead');
+  if (ctx.hotLead && !marks.includes('hot_lead')) marks.push('hot_lead');
+  if (events.some((e) => e.kind === 'quote') && !marks.includes('quote_pending')) marks.push('quote_pending');
+  const stamp = new Date().toLocaleString('es-CO', { timeZone: 'America/Bogota' });
+  const notes = events.map((e) => `[Nexa ${stamp}] ${e.text}`);
+  await conv.update({
+    marks,
+    ...(events.some((e) => e.kind === 'quote') || ctx.hotLead ? { priority: 'high' } : {}),
+    ...(notes.length ? { internal_note: [conv.internal_note, ...notes].filter(Boolean).join('\n').slice(-4000) } : {}),
+  });
+  if (ctx.hotLead && ctx.customerIds?.length) {
+    try {
+      const deal = await salesTools.openWhatsAppDeal(tenantId, ctx.customerIds[0]);
+      if (deal) await deal.update({ priority_pinned: true });
+    } catch (err) { logger.warn(`[nexa-wa] negocio caliente: ${err.message}`); }
+  }
+  emitUpdated(tenantId, conv);
+  try {
+    const { emitWaTenant } = require('../../whatsappNotifications.socket');
+    for (const e of events) {
+      emitWaTenant(tenantId, 'wa:nexa-handoff', { conversation_id: conv.id, contact: conv.wa_contact_name || conv.wa_contact_phone, reason: e.text, kind: e.kind });
+    }
+  } catch (_) { /* sin socket */ }
+}
+
+// ─────────────────────────────────────────────────────────── seguimiento
+//
+// Sin revisar la base cada tantos minutos (costo de Neon): al responder en un
+// chat de venta se programa un temporizador en este proceso. Al cumplirse se
+// valida todo contra la base (el cliente no ha vuelto a escribir, nadie del
+// equipo respondió, la ventana de 24 h sigue abierta, no hubo seguimiento en
+// este silencio). Si el servidor se reinicia antes, ese seguimiento no sale.
+const followupTimers = new Map();
+
+function scheduleFollowup(tenantId, conversationId, hours) {
+  const key = `${tenantId}:${conversationId}`;
+  clearTimeout(followupTimers.get(key));
+  const t = setTimeout(() => {
+    followupTimers.delete(key);
+    sendFollowup(tenantId, conversationId).catch((err) => logger.warn(`[nexa-wa] seguimiento ${conversationId}: ${err.message}`));
+  }, Math.max(1, Number(hours) || 3) * 3600 * 1000);
+  if (t.unref) t.unref();
+  followupTimers.set(key, t);
+}
+
+const FOLLOWUP_FALLBACK = '¿Pudiste revisar lo que hablamos? Si tienes alguna duda o quieres avanzar, aquí estoy para ayudarte. 🙌';
+
+async function sendFollowup(tenantId, conversationId) {
+  const plan = await require('../../billing/waUsage.service').nexaPlan(tenantId);
+  if (!plan.allowed) return { skipped: 'not_allowed' };
+  return withTenant(tenantId, async (tenant) => {
+    const settings = mergeSettings(tenant.business_config?.nexa_whatsapp);
+    if (!settings.sales_mode || !settings.followup_enabled) return { skipped: 'disabled' };
+    const { WaConversation, WaMessage } = require('../../../models');
+    const conv = await WaConversation.findOne({ where: { id: conversationId, tenant_id: tenantId } });
+    if (!conversationActive(settings, conv) || isPaused(conv)) return { skipped: 'inactive' };
+    if (!(conv.marks || []).includes('nexa_lead')) return { skipped: 'not_sales' };
+    const lastIn = conv.last_inbound_at ? new Date(conv.last_inbound_at) : null;
+    // Margen de una hora antes de que se cierre la ventana gratis de 24 h.
+    if (!lastIn || Date.now() - lastIn.getTime() > 23 * 3600 * 1000) return { skipped: 'window' };
+    if (conv.ai_followup_at && new Date(conv.ai_followup_at) >= lastIn) return { skipped: 'already' };
+    const recent = (await WaMessage.findAll({ where: { conversation_id: conv.id, tenant_id: tenantId }, order: [['created_at', 'DESC']], limit: 12 })).reverse();
+    const last = recent[recent.length - 1];
+    if (!last || last.direction !== 'out' || last.source !== 'nexa') return { skipped: 'not_waiting' };
+    if (Date.now() - new Date(last.created_at).getTime() < (settings.followup_hours * 3600 - 60) * 1000) return { skipped: 'too_soon' };
+
+    // Reclamo atómico: una sola réplica lo envía.
+    const [n] = await WaConversation.update({ ai_followup_at: new Date() }, {
+      where: { id: conv.id, [require('sequelize').Op.or]: [{ ai_followup_at: null }, { ai_followup_at: { [require('sequelize').Op.lt]: lastIn } }] },
+    });
+    if (n !== 1) return { skipped: 'claimed' };
+
+    let text = FOLLOWUP_FALLBACK;
+    try {
+      const msg = await chatCompletion([
+        { role: 'system', content: `Eres Nexa, asistente de ${tenant.company_name} por WhatsApp. El cliente dejó de responder. Escribe UN mensaje de seguimiento corto (1 o 2 frases), amable y sin presión, que retome lo último que se habló y ofrezca ayuda para avanzar. Sin descuentos ni promesas. Solo el texto del mensaje.` },
+        ...transcript(recent),
+      ]);
+      if (msg?.content?.trim()) text = msg.content.trim();
+    } catch (err) {
+      logger.warn(`[nexa-wa] seguimiento con texto fijo (la IA no respondió): ${err.message}`);
+    }
+    await sendReply(tenantId, conv, text);
+    return { sent: true };
+  });
+}
+
 async function processConversation(tenantId, conversationId, depth = 0) {
   const waUsage = require('../../billing/waUsage.service');
   const plan = await waUsage.nexaPlan(tenantId);
@@ -351,7 +477,8 @@ async function processConversation(tenantId, conversationId, depth = 0) {
         }
       }
 
-      const customerIds = await tools.customersForPhone(tenantId, conv.wa_contact_phone, conv.customer_id);
+      const customerIds = await customerTools.customersForPhone(tenantId, conv.wa_contact_phone, conv.customer_id);
+      const turnTools = toolsFor(settings);
       const customer = customerIds.length
         ? await Customer.findOne({ where: { id: customerIds[0], tenant_id: tenantId }, attributes: ['first_name', 'last_name', 'business_name', 'trade_name'] })
         : null;
@@ -371,7 +498,7 @@ async function processConversation(tenantId, conversationId, depth = 0) {
       for (let i = 0; i < MAX_TOOL_ITERATIONS && reply === null; i++) {
         let msg;
         try {
-          msg = await chatCompletion(messages, tools.TOOL_DEFINITIONS);
+          msg = await chatCompletion(messages, turnTools.definitions);
         } catch (err) {
           // La IA no respondió (proveedores caídos, llave inválida…): el cliente
           // no se queda esperando y el equipo se entera. No cuenta para el cobro.
@@ -389,9 +516,10 @@ async function processConversation(tenantId, conversationId, depth = 0) {
           let payload;
           if (call.function.name === 'pasar_a_asesor') {
             handoffReason = String(args.motivo || 'el cliente necesita un asesor').slice(0, 300);
+            if (args.quiere_comprar === true) ctx.hotLead = true;
             payload = { success: true, message: 'Listo: un asesor continuará la conversación. Despídete con una frase corta.' };
           } else {
-            const exec = tools.TOOL_EXECUTORS[call.function.name];
+            const exec = turnTools.executors[call.function.name];
             try {
               payload = exec ? await exec(args, ctx) : { success: false, message: 'Consulta no disponible' };
             } catch (err) {
@@ -417,7 +545,11 @@ async function processConversation(tenantId, conversationId, depth = 0) {
       await sendReply(tenantId, conv, reply);
       await conv.update({ ai_replies_day: today, ai_replies_count: repliesToday + 1 });
       await countForBilling(tenantId, conv);
-      if (handoffReason) await handOff(tenantId, conv, settings, handoffReason);
+      await applySalesEvents(tenantId, conv, ctx);
+      if (handoffReason) await handOff(tenantId, conv, settings, ctx.hotLead ? `QUIERE COMPRAR — ${handoffReason}` : handoffReason);
+      else if (settings.sales_mode && settings.followup_enabled && (conv.marks || []).includes('nexa_lead')) {
+        scheduleFollowup(tenantId, conv.id, settings.followup_hours);
+      }
       return { replied: true, handoff: handoffReason ? 'requested' : null, lastSeenId };
     } finally {
       await releaseLock(conversationId);
@@ -449,6 +581,10 @@ module.exports = {
   setConversationAi,
   onInbound,
   processConversation,
+  sendFollowup,
+  applySalesEvents,
+  scheduleFollowup,
+  toolsFor,
   systemPrompt,
   transcript,
 };

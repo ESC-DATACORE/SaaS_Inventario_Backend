@@ -20,6 +20,7 @@ const WaConversation = sequelize.define('WaConversation', {
   ai_billed_day: { type: DataTypes.DATEONLY, allowNull: true }, // último día contado para el cobro
   ai_replies_day: { type: DataTypes.DATEONLY, allowNull: true },
   ai_replies_count: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+  ai_followup_at: { type: DataTypes.DATE, allowNull: true }, // seguimiento de venta enviado por Nexa
   is_pinned: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
   priority: { type: DataTypes.STRING(16), allowNull: false, defaultValue: 'normal' }, // normal | high | urgent
   follow_up_at: { type: DataTypes.DATE, allowNull: true },
